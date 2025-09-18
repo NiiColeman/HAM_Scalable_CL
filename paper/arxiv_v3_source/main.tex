@@ -1,0 +1,623 @@
+\documentclass{article}
+\usepackage{iclr2026_conference,times}
+
+% Optional math commands from https://github.com/goodfeli/dlbook_notation.
+\input{math_commands.tex}
+
+\usepackage{hyperref}
+\usepackage{url}
+\usepackage[utf8]{inputenc} % allow utf-8 input
+\usepackage[T1]{fontenc}    % use 8-bit T1 fonts
+\usepackage{hyperref}       % hyperlinks
+\usepackage{amsmath}
+\usepackage{url}            % simple URL typesetting
+\usepackage{booktabs}       % professional-quality tables
+\usepackage{amsfonts}       % blackboard math symbols
+\usepackage{nicefrac}       % compact symbols for 1/2, etc.
+\usepackage{microtype}      % microtypography
+\usepackage{xcolor}         % colors
+\usepackage{graphicx}
+\usepackage{natbib}
+\usepackage{algorithm}
+\usepackage{algorithmic}
+\usepackage{comment}
+\usepackage{wrapfig}
+\usepackage{subcaption}
+\usepackage{multirow}
+\usepackage{tables}
+\usepackage[font=small, labelfont=small]{caption}
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage{enumitem}
+
+\usepackage[compact]{titlesec}         % you need this package
+\titlespacing{\section}{0pt}{0pt}{0pt} % this reduces space between (sub)sections to 0pt, for example
+\AtBeginDocument{%                     % this will reduce spaces between parts (above and below) of texts within a (sub)section to 0pt, for example - like between an 'eqnarray' and text
+  \setlength\abovedisplayskip{7pt}
+  \setlength\belowdisplayskip{7pt}}
+
+\def\foo#1\endfoo{}
+\newcolumntype{L}{@{}>{\foo}l<{\endfoo}}
+
+\iclrfinalcopy
+
+\title{HAM: Hierarchical Adapters Merging for Scalable Continual Learning}
+
+
+% The \author macro works with any number of authors. There are two commands
+% used to separate the names and addresses of multiple authors: \And and \AND.
+%
+% Using \And between authors leaves it to LaTeX to determine where to break the
+% lines. Using \AND forces a line break at that point. So, if LaTeX puts 3 of 4
+% authors names on the first line, and the last on the second line, try using
+% \AND instead of \And before the third author name.
+
+% \author{%
+%   Eric Nuertey Coleman$^*$\\
+%   Department of Computer Science\\
+%   University of Pisa\\
+%   Largo Bruno Pontecorvo 3, 56127, Pisa, Italy\\
+%   \texttt{eric.coleman@phd.unipi.it}\\
+%   \And
+%   Luigi Quarantiello$^*$\\
+%   Department of Computer Science\\
+%   University of Pisa\\
+%   Largo Bruno Pontecorvo 3, 56127, Pisa, Italy\\
+%   \texttt{luigi.quarantiello@phd.unipi.it}\\
+%   \And
+%   Julio Hurtado\\
+%   Centre for Applications of Mathematical \& Computing Sciences\\
+%   University of Warwick\\
+%   \texttt{julio.hurtado@warwick.ac.uk}\\
+%   \And
+%   Vincenzo Lomonaco \\
+%   Department of Computer Science\\
+%   University of Pisa\\
+%   \texttt{vincenzo.lomonaco@unipi.it}\\
+% }
+
+\author{
+  Eric Nuertey Coleman\textmd{\textsuperscript{1}}{\footnotemark[1]}\textmd{,} ~Luigi Quarantiello\textmd{\textsuperscript{1}}\footnotemark[1]\textmd{,} ~Samrat Mukherjee\textmd{\textsuperscript{2}}\textmd{,}\\ ~\textbf{Julio Hurtado}\textmd{\textsuperscript{3}}\textmd{,} ~\textbf{Vincenzo Lomonaco}\textmd{\textsuperscript{4}}\\ 
+  \textsuperscript{1}University of Pisa, \textsuperscript{2}Indian Institute of Technology Bombay, \textsuperscript{3}University of Warwick,
+  \textsuperscript{4}LUISS University
+}
+
+
+% \author{%
+%   David S.~Hippocampus\thanks{Use footnote for providing further information
+%     about author (webpage, alternative address)---\emph{not} for acknowledging
+%     funding agencies.} \\
+%   Department of Computer Science\\
+%   Cranberry-Lemon University\\
+%   Pittsburgh, PA 15213 \\
+%   \texttt{hippo@cs.cranberry-lemon.edu} \\
+  % examples of more authors
+  % \And
+  % Coauthor \\
+  % Affiliation \\
+  % Address \\
+  % \texttt{email} \\
+  % \AND
+  % Coauthor \\
+  % Affiliation \\
+  % Address \\
+  % \texttt{email} \\
+  % \And
+  % Coauthor \\
+  % Affiliation \\
+  % Address \\
+  % \texttt{email} \\
+  % \And
+  % Coauthor \\
+  % Affiliation \\
+  % Address \\
+  % \texttt{email} \\
+%}
+
+
+\begin{document}
+
+
+\maketitle
+\def\thefootnote{*}\footnotetext{ Equal contribution}\def\thefootnote{\arabic{footnote}}
+
+
+\begin{abstract}
+Continual learning is an essential capability of human cognition, yet it poses significant challenges for current deep learning models.
+The primary issue is that new knowledge can interfere with previously learned information, causing the model to forget earlier knowledge in favor of the new, a phenomenon known as catastrophic forgetting.
+Although large pre-trained models can partially mitigate forgetting by leveraging their existing knowledge and over-parameterization, they often struggle when confronted with novel data distributions.
+Parameter-Efficient Fine-Tuning (PEFT) methods, such as LoRA, enable efficient adaptation to new knowledge.
+However, they still face challenges in scaling to dynamic learning scenarios and long sequences of tasks, as maintaining one adapter per task introduces complexity and increases the potential for interference.
+In this paper, we introduce Hierarchical Adapters Merging (HAM), a novel framework that dynamically combines adapters from different tasks during training.
+This approach enables HAM to scale effectively, allowing it to manage more tasks than competing baselines with improved efficiency.
+To achieve this, HAM maintains a fixed set of groups that hierarchically consolidate new adapters.
+For each task, HAM trains a low-rank adapter along with an importance scalar, then dynamically groups tasks based on adapter similarity.
+Within each group, adapters are pruned, scaled and merge, facilitating transfer learning between related tasks. %Group-wise merging is performed using TIES or similar merging algorithms.
+As a result, HAM demonstrates superior performance and scalability in handling long task sequences.
+Extensive experiments on three vision benchmarks show that HAM significantly outperforms state-of-the-art methods, particularly as the number of tasks increases.
+\end{abstract}
+
+
+\section{Introduction}
+Continual Learning (CL) aims to build models that can learn incrementally from sequences of tasks while retaining previously learned knowledge, reducing the phenomenon of \textit{catastrophic forgetting}.
+%In recent years, various solutions have been explored to address this challenge. 
+%However, the emergence of large pre-trained models introduces further complexity in these dynamic scenarios.
+The emergence of large pre-trained models has introduced new alternatives,
+%with great capabilities but several billions of parameters, making them
+which are nonetheless highly costly to retrain or fine-tune for each learning experience, which make the development of more efficient approaches essential for feasibility.
+\textbf{Parameter-Efficient Fine-Tuning} (PEFT) methods \citep{han2024parameterefficientfinetuninglargemodels} tackle this issue by adapting only a small subset of the weights of the model or introducing a limited number of trainable parameters, while keeping the base model frozen.
+Among PEFT techniques, \textbf{Low-Rank Adaptation} (LoRA) \citep{hu2021} has emerged as a popular choice due to its simplicity and effectiveness.
+%LoRA injects trainable low-rank matrices into transformer layers, significantly reducing the number of parameters while maintaining performance comparable to full fine-tuning.
+However, LoRA, as the other PEFT methods, is optimized for static learning scenarios, where the objective is to achieve the highest possible performance on a single task.
+Conversely, in CL the focus in shifted more towards over-time learning and knowledge retetion.
+In this setting, the standard LoRA approach falls short.
+
+\begin{figure}
+\centering
+\begin{subfigure}[c]{.38\textwidth}
+  \centering
+  \includegraphics[width=\textwidth]{img/HAM-I_v2.pdf}
+  \caption{\footnotesize HAM first phase: Task-Specific LoRA Training}
+  \label{fig:1-phase}
+\end{subfigure}
+\hspace{10mm}
+\begin{subfigure}[c]{.49\textwidth}
+  \centering
+  \includegraphics[width=\textwidth]{img/HAM-II_v4.pdf}
+  \caption{\footnotesize HAM second phase: Adapters Grouping}
+  \label{fig:2-phase}
+\end{subfigure}
+\caption{Illustration of the HAM method.
+Figure \ref{fig:1-phase}: a new task-specific LoRA adapter $\Delta W_i$ is trained, alongside its importance factor $\alpha_i$ and $\alpha_{G_j}$, one for each of the $M$ groups, where $M \ll \text{number of tasks}$.
+Figure \ref{fig:2-phase}: the adapter $\Delta W_i$ is associated with the most similar group adapter. After the association, $\Delta W_i$ is pruned and concatenated with the selected group adapter.
+}
+\vspace{-6mm}
+\label{fig:method}
+\end{figure}
+
+Similar to classical CL methods, PEFT-based approaches face three key challenges: (i) preventing catastrophic forgetting of previously learned tasks, (ii) enabling knowledge transfer between related tasks and (iii) efficiently allocating parameters while maintaining scalability.
+Previous approaches typically address (i) and (ii) by either storing separate adapter modules for each task, requiring task identifiers at inference, or by complex parameter isolation strategies that limit knowledge transfer.
+%Standard LoRA-based CL approaches maintain a separate adapter per task and require explicit task identifiers at inference, leading to unbounded adapter proliferation and limited parameter sharing.\\
+More involved methods \citep{liang2024inflora, wu2025} try to improve the stability–plasticity trade-off by subspace reparameterization or decoupled magnitude/direction learning.
+Nonetheless, they still treat adapters independently throughout training and inference, preventing shared learning or adaptive reuse.
+%That is, once trained, each adapter operates in isolation without dynamic combination or refinement, limiting their ability to benefit from related tasks.
+Alternatively, post-hoc merging \citep{marczak2024magmaxleveragingmodelmerging, 10.5555/3666122.3666432, yu2024languagemodelssupermario, ilharco2023editingmodelstaskarithmetic, coleman2024adaptive} consolidates adapters after training, limiting knowledge transfer during learning.
+These methods also depend on manually chosen merging coefficients, which can become cumbersome and suboptimal---\textit{especially as the number of tasks grows}.
+%however, these are applied only once after training the entire task sequence, which constraints the transferability of knowledge across adapters.
+%Alternative strategies were proposed to combine adapters through post-hoc merging \cite{marczak2024magmaxleveragingmodelmerging, 10.5555/3666122.3666432, yu2024languagemodelssupermario, ilharco2023editingmodelstaskarithmetic}.
+%Such methods simplify the overall model but they are typically applied only once after completing training on the entire task sequence, which constraints the transferability of knowledge across adapters.
+%Furthermore, they often rely on manual selection of merging coefficients, a process that can be both cumbersome and suboptimal---\textit{especially as the number of tasks grows}.
+
+To address these limitations, we propose \emph{Hierarchical Adapters Merging (HAM)}, a continual LoRA-based method that dynamically groups and merges adapters as tasks accumulate.
+For each new task $t$, HAM (i) learns a task-specific LoRA adapter with an importance weight $\alpha_t$,
+%and access to previous tasks knowledge
+(ii) clusters related tasks and concatenates their adapters, and (iii) merges groups using a specialized algorithm.
+This hierarchical process controls the number of stored modules, retains prior-task knowledge to mitigate forgetting, and promotes positive transfer among similar tasks.
+Importantly, the dynamic grouping mechanism is agnostic to task ordering,
+%Since grouping is based on adapter similarity rather than task chronology, the framework naturally reshuffles and reassigns adapters to groups where they fit best—mitigating the impact of suboptimal training sequences. By integrating multiple merging algorithms under a unified, similarity-driven pipeline, 
+making HAM more adaptive and scalable over long task sequences, outperforming single-shot and rigid merging baselines.
+We evaluate our method on standard CL benchmarks, putting the emphasis on longer sequences of tasks, a demanding yet realistic setting that has received limited attention in the CL community.
+This scenario better reflects real-world conditions, increasing the models ``lifetime'' and pushing the field closer to a \textbf{true lifelong learning agent}.
+Through a comprehensive experimental evaluation, we show that our method outperforms previous PEFT-based approaches.
+Our two-phase merging technique proves to be highly effective in reducing interference across tasks and improving performance, while maintaining efficiency and scalability.
+
+To summarize, in this paper we introduce \textbf{Hierarchical Adapters Merging for Low-Rank Adaptation (HAM)}, a novel approach that addresses the challenge of continually learning over long sequences of tasks through a combination of task-specific adaptations, importance-weighted pruning, and hierarchical merging.
+Our key contributions are as follows:
+\begin{itemize}[topsep=0pt, itemsep=-0.5ex]
+    \item We propose a scalable CL methodology for foundation models, leveraging PEFT techniques to ensure efficiency, and an adaptation mechanism that assigns learnable importance parameters to task-specific LoRA modules;  
+    \item We design a hierarchical group-based merging strategy that promotes knowledge transfer across tasks, mitigates catastrophic forgetting, and guarantees high performance over long task sequences;  
+    \item We conduct extensive experiments on diverse benchmarks, showing state-of-the-art performance in dynamic CL scenarios with long task sequences.  
+\end{itemize}
+
+\section{Related Work}
+
+\paragraph{Continual Learning}
+%Continual learning focuses on the challenge of learning from a sequence of tasks without catastrophic forgetting, enabling models to accumulate knowledge over time while adapting to new data without retraining from scratch \cite{DBLP:journals/corr/abs-1802-07569}.
+CL approaches are typically grouped into three categories: (i) regularization-based methods
+%, which introduce constraints to preserve important parameters from previous tasks
+\citep{kirkpatrick2017overcoming, zenke2017continual}, (ii) replay-based methods
+%, which mitigate forgetting by storing or generating samples from past tasks for joint training
+\citep{rebuffi2017icarl,chaudhry2019tiny} and (iii) parameter isolation methods
+%, which allocate dedicated subsets of model parameters to individual tasks to minimize interference
+\citep{mallya2018packnet, rusu2016progressive}.
+The rise of large pretrained models has driven the adaptation of CL approaches to Transformer-based architectures \citep{DBLP:journals/corr/VaswaniSPUJGKP17}.
+Recent work has increasingly explored how to leverage these models for CL, highlighting both the challenges and opportunities.
+%which present both unique challenges and opportunities due to the inherent nature of such models.
+On one hand, the rich representations and features extraction abilities captured during pre-training can promote positive forward transfer during sequential learning.
+Conversely, the sheer number of parameters complicates the fine-tuning of the model, making it prohibitively expensive and often impractical.
+
+\vspace{-2mm}
+\paragraph{Parameter Efficient Fine-Tuning}
+These techniques allow large pre-trained models to be adapted to downstream tasks by only modifying a small set of parameters \citep{houlsby2019parameter}, enabling the learning of new tasks with a much higher efficiency than full fine-tuning. Low-Rank Adaptation (LoRA) \citep{hu2021} freezes the pre-trained model weights and injects trainable low-rank decomposition matrices into each layer.
+For a pre-trained weight matrix $W_0 \in \mathbb{R}^{d \times k}$, LoRA parameterizes the update $\Delta W$ as the product of two low-rank matrices:
+\begin{equation}
+    W = W_0 + \Delta W = W_0 + BA
+\end{equation}
+where $B \in \mathbb{R}^{d \times r}$, $A \in \mathbb{R}^{r \times k}$, and the rank $r \ll \min(d, k)$. This significantly reduces the number of trainable parameters from $d \times k$ to $r \times (d + k)$.
+%During the forward pass, for an input $x$, the output is computed as:
+%\begin{equation}
+%    h = W_0 x + \Delta W x = W_0 x +BAx
+%\end{equation}
+Different LoRA-based techniques have been adapted for CL to efficiently fine-tune models over time.
+%with minimal parameter updates.
+\textit{InfLoRA} \citep{liang2024inflora} proposes an interference-free low-rank adaptation method that reparameterizes pre-trained weights within a subspace designed to minimize interference between tasks.
+\textit{SD-LoRA} \cite{wu2025} focuses on scalable and dynamic low-rank adaptation which decouples magnitude and direction of LoRA updates for scalable, rehearsal-free class-incremental learning. It also adjust the rank of adapters based on task requirements.
+Nonetheless, such methods fall short when dealing with long task sequences.
+
+An alternative is represented by \textit{prompt-based} methods, which enable continual efficient learning of new tasks though small learnable parameters.
+%called prompts.
+\textit{Learning to Prompt} (L2P) ~\citep{wang2022learning} introduces a framework where a pre-trained model is guided by a set of learnable prompts stored in a memory bank. These prompts are dynamically selected based on input queries, allowing the model to adapt to new tasks without modifying the core parameters.
+\textit{DualPrompt}~\citep{wang2022dualprompt} builds upon L2P by incorporating both task-invariant and task-specific prompts. This duality enables the model to capture shared knowledge across tasks while retaining task-specific nuances.
+\textit{CODA-Prompt}~\citep{Smith_2023_CVPR} improves prompt-based methods by using an attention-driven key-query mechanism to construct input-conditioned prompts, enhancing adaptability without sacrificing past performance.
+However, a key drawback of prompt-based CL methods is their limited plasticity,
+%with respect to the base model,
+which restricts their ability to adapt effectively to novel tasks beyond their pre-training distribution.
+
+\vspace{-2mm}
+\paragraph{Model Merging}
+This offers a promising approach to CL by combining expert models to mitigate catastrophic forgetting while leveraging their diverse strengths and capabilities.
+In dynamic and ever-evolving domains, this enables models to expand their knowledge while minimizing the loss of prior information.
+Different algorithms were defined to perform such combination of multiple models.
+Linear merging computes a parameter-wise weighted average, without any particular technique to address interference.
+\textit{TIES} \citep{10.5555/3666122.3666432} removes redundant parameters and solves sign conflicts before merging the model's weights.
+\textit{DARE} \citep{yu2024languagemodelssupermario} randomly drops a portion of the parameters and rescales the remaining ones to reduce redundancy and minimize interference.
+
+Several works leverage model merging for CL.
+\textit{MagMax} \citep{marczak2024magmaxleveragingmodelmerging} fine-tunes tasks sequentially, then consolidates weights via maximum-magnitude selection, requiring no retraining but applying merging only once at the end.
+\textit{Orthogonal Projection-Based Continual Merging} \citep{tang2025merging} allows sequential integration of new models, using orthogonal projection to reduce interference and a scaling factor to balance contributions.
+\textit{Adaptive LoRA Merging} \citep{coleman2025parameter} replaces fixed-weights combinations with dynamically computed merging coefficients, enhancing task integration.
+\textit{MELoRA} \citep{ren2024melora} trains smaller LoRAs in parallel, concatenating them diagonally into a single adapter, increasing representation capacity while maintaining computational efficiency over standard LoRA.
+
+\section{HAM: Hierarchical Adapters Merging}
+
+In this section, we introduce \textbf{HAM}.
+We first formalize the problem setting and the objectives of our method (Sec. \ref{sec:prob_form}).
+We then describe the training phase of the HAM approach (Sec. \ref{sec:ham_training}), which consists of two main stages: (i) \textbf{task-specific training} of each LoRA adapter, highlighting the important role of the $\alpha$ values;
+and (ii) \textbf{adapter grouping}, where the new LoRA is clustered, pruned and combined into the most similar adapter group.
+At inference time, HAM produces a unified model through a final adapter merging step (Sec. \ref{sec:inference}).
+Importantly, this merging step can be executed at any point during training, without requiring the entire task sequence to be observed beforehand.
+An overview of the method is presented in Figure \ref{fig:method}.
+%Then, we go through the training phase of the HAM approach (Sec. \ref{sec:ham_training}), describing its 4 main stages: (i) \textbf{task-specific lora training} of each task-specific LoRA, with the important role of the $\alpha$ values, (ii) \textbf{group association} guided by task similarity, (iii) \textbf{selective pruning} of redundant weights and (iv) \textbf{intra-group concatenation} of the adapters.
+%An overview of the method is presented in Algorithm \ref{alg:HAM}.
+%Then, we describe the training phase of each LoRA adapter, also showing the role of the $\alpha$ values (Sec. \ref{sec:lora_training}).
+%After that, we outline our adapter grouping strategy along with the first combination phase; it is divided into group association, selective pruning and intra-group concatenation (Sec. \ref{sec:grouping}).
+%Lastly, after the training produce we go through a final adapter merging phase (Sec. \ref{sec:inference}) to produce a single model for inference on all seen tasks.
+%Lastly, we go through the final adapter merging phase (Sec. \ref{sec:inference}).
+
+
+\subsection{Problem Formulation}
+\label{sec:prob_form}
+
+We consider the class-incremental continual learning setting, where a model encounters a sequence of tasks $\mathcal{T} = \{T_1, T_2, ..., T_N\}$ overtime, with non-overlapping class sets.
+For each task $T_i$, the model receives a dataset $\mathcal{D}_i = \{(x_j, y_j)\}_{j=1}^{n_i}$, where $x_j$ represents an input sample and $y_j$ its corresponding label from the class set specific to task $T_i$.
+The model must learn to perform well on all encountered tasks after training sequentially on each task, without task identifiers at inference time.
+We employ a pre-trained model as our base model, \textit{e.g.} a Vision Transformer, and denote its parameters as $W_0$.
+The objective is to adapt it to each task in the sequence using low-rank modules, while preventing catastrophic forgetting.
+Our goal is to design a strategy
+%that maintains a fixed parameter budget regardless of the number of tasks,
+that enables effective knowledge transfer between tasks, ultimately making the method particularly well-suited for longer task sequences.
+
+\vspace{-2mm}
+\paragraph{Notation}
+For clarity, we introduce the notation used throughout the method description.
+A LoRA adapter trained on a specific task $T_i$ is denoted as $\Delta W_i = B_i A_i$, where \( B_i \in \mathbb{R}^{d \times r} \) is the down-projection matrix, and \( A_i \in \mathbb{R}^{r \times k} \) is the up-projection matrix.
+A group of LoRA adapters is represented as $G_i$, associated with a group adapter $\Delta W_{G_i} = B_{G_i} A_{G_i}$.
+The set of groups is written as $\mathcal{G} = \{ G_1, \dots, G_M \}$, where $M$ denotes the current number of groups.
+The maximum number of groups is denoted by $G_{\text{max}}$.
+
+\subsection{HAM Training Process}
+\label{sec:ham_training}
+\subsubsection{Task-Specific LoRA Training}
+%For each task \( T_i \), we introduce a LoRA adapter defined as \( \Delta W_i = B_i A_i \), where \( B_i \in \mathbb{R}^{d \times r} \) is the down projection matrix, and \( A_i \in \mathbb{R}^{r \times k} \) is the up projection matrix.
+For each task $T_i$, we introduce a LoRA adapter $\Delta W_i$.
+Alongside with the adapter, we train an $\alpha_i$ value that conveys the importance the LoRA module itself.
+This scalar value then serves as a scaling factor, needed to efficiently combine multiple adapters with limited interference.
+During the training phase for task $T_i$, the adapter $\Delta W_i$ and its corresponding scaling factor $\alpha_i$ are optimized using the dataset $\mathcal{D}_i$.
+In this phase, the pre-trained model weights $W_0$ and the previously learned group adapters
+%$\{ \Delta W_{\mathcal{G}_j} \}_{j=1}^{i-1}$
+$\{ \Delta W_{G_j} \}_{j=1}^M $ (see Sec. \ref{sec:intra_group_concat}), are kept frozen.
+Instead, while training $\Delta W_i$, the scaling factors of the group adapters $\{ \alpha_{G_j} \}_{j=1}^M$ are also updated.
+This ensures that the relative importance of all adapters remains balanced when a new task is introduced.
+Therefore, the output of the model for an input \( x \) is computed as:
+\vspace{-1mm}
+\begin{equation}
+h = \underbrace{W_0 x}_\text{pre-trained model} + \underbrace{\sum_{j=1}^{M} \textcolor{red}{\alpha_{G_j}} \Delta W_{G_j} x}_\text{previous group adapters} + \underbrace{\textcolor{red}{\alpha_i \Delta W_i} x}_\text{current adapter}
+\end{equation}
+where we underline in red the components which are updated during the task-specific training phase.
+%This approach ensures that each task's adaptation is learned independently, with controlled influence from previous tasks.
+This approach guarantees that each task-specific adapter is optimized while accounting also for the behaviors and knowledge of earlier grouped LoRAs.
+By minimizing the amount of redundant information across adapters, it encourages each one to focus solely on task-specific features, also facilitating effective knowledge transfer between them.
+
+As mentioned before, HAM adopts a dynamic grouping strategy to efficiently manage the increasing number of adapters.
+This contrast with approaches such as \citet{wu2025}, where both the number of adapters and their corresponding $\alpha$ values grows linearly with the number of tasks, leading to high computational costs.
+Instead, rather than retaining a separate LoRA module for each training experience, our strategy progressively clusters similar adapters, performing an initial combination phase within our hierarchical framework.
+Under this approach, each group $G_i$ holds a single adapter $\Delta W_{G_i}$ and a unique importance factor $\alpha_{G_i}$.
+By consolidating adapters in this fashion, the total number of modules to be merged at inference time is substantially reduced, minimizing task interference while preserving the expressive capacity of grouped adapters.
+Consequently, HAM excels in learning across extended task sequences, mitigating forgetting while maintaining high efficiency.
+
+%To effectively learn over extended task sequences, HAM employs a dynamic grouping strategy to manage the growing number of adapters.
+%Rather than collecting a LoRA module for each training experience, the strategy involves incrementally clustering of similar adapters, executing an initial merging phase within our hierarchical framework.
+%Under this method, each group $\mathcal{G}_i$ holds a single adapter and a unique importance factor $\alpha_{\mathcal{G}_i}$.
+%Ultimately, this helps reducing the overall number of adapters to be merged later, thereby mitigating task interference while preserving the expressive power of grouped adapters.
+
+%\subsubsection{Group Association}
+\subsubsection{Adapters Grouping}
+\label{sec:group_association}
+
+\paragraph{Group Association}
+After training on task \( T_i \) and obtaining the adapter \( \Delta W_i = B_i A_i \), we compute the cosine similarity between the current adapter and previously learned group adapters, using the last LoRA layer of each adapter:
+\begin{equation}
+S(\Delta W_i, \Delta W_{G_j}) = \frac{|\langle \text{vec}(B_i A_i), \text{vec}(B_{G_j} A_{G_j}) \rangle|}{\| \text{vec}(B_i A_i) \| \cdot \| \text{vec}(B_{G_j} A_{G_j}) \|}, \quad \text{where  } j \in \{1, \dots, M\}
+\end{equation}
+where \( \text{vec}(\cdot) \) denotes vectorization.
+Given a similarity threshold $\tau_\text{sim}$, the adapter $\Delta W_i$ joins the group adapter $\Delta W_{G_j}$ if \( S(\Delta W_i, \Delta W_{G_j}) \geq \tau_{\text{sim}} \).
+%We set G as the maximum number of groups.
+If all similarity scores fall below the threshold and the number of groups has not yet reached the limit, \textit{i.e.} $M < G_\text{max}$, a new group is created for the adapter.
+Otherwise, when the maximum number of groups is reached ($M = G_\text{max}$), the adapter is assigned to the most similar group, regardless of the threshold.
+
+Each group $G_i$ carries a single group-level scaling factor $\alpha_{G_i}$, given by the average of the individual $\alpha$ values associated to the adapters in the group.
+When a new adapter $\Delta W_j$ is added to a group $G_i$, the importance factor is updated as follows:
+\begin{equation}
+\left\{ \begin{aligned} 
+\alpha_{G_i} &= \alpha_j && \text{if} \; M = 0\\
+\alpha_{G_i} &= \alpha_{G_i} + \frac{\alpha_j - \alpha_{G_i}}{|G_i|+1} && \text{otherwise}
+\end{aligned} \right. 
+\end{equation}
+\begin{comment}
+For all adapters $\Delta W_i$ within the same group $\mathcal{G}_j$, their associated scaling factors $\alpha_i$ are averaged to obtain a single group-level \( \alpha_{\mathcal{G}_j} \), which is then updated as new adapters are added to the group.
+This mechanism ensures that similar tasks share adapters, reducing redundancy and parameter growth. 
+
+\begin{equation}
+    \alpha_{\mathcal{G}_i} = \frac{1}{|\mathcal{G}_i|} \sum_{j \in \mathcal{G}} \alpha_j
+\end{equation}
+\end{comment}
+
+\paragraph{Selective Pruning}
+
+After selecting the most similar group, we perform selective pruning to retain only the most significant weights of the current adapter $\Delta W_i$. This pruning step is essential for maintaining high performance while reducing parameter overhead during merging.
+We calculate the importance of individual weights based on their magnitude. Specifically, for matrices $B_i$ and $A_i$, we retain only the top-$k\%$ weights with the highest absolute values, where $k$ is a hyperparameter.
+Hence, the resulting matrices $\hat{B}_i$ and $\hat{A}_i$ are defined as:
+\begin{equation}
+\begin{aligned}
+    \hat{B}_i &= B_i \odot \mathbb{I}(|B_i| \geq \tau_B) \\
+    \hat{A}_i &= A_i \odot \mathbb{I}(|A_i| \geq \tau_A)
+\end{aligned}
+\end{equation}
+where $\odot$ represents element-wise multiplication, $\mathbb{I}(\cdot)$ is the indicator function, and $\tau_B$ and $\tau_A$ are thresholds chosen such that only the top-$k\%$ elements are retained.
+%The pruned LoRA module for task $T_i$ thus results in $\hat{\Delta W}_i = \alpha_i \hat{B}_i \hat{A}_i$.
+%The resulting sparse representation significantly reduces parameter requirements, while maintaining high performance.
+
+\begin{comment}
+At the end of the process, the pruned adapters are scaled.
+Since each adapter is associated to a group $G_i$,
+%, as described in Section \ref{sec:group_association}
+the scaling is done using the group alpha $\alpha_{G_i}$.
+Therefore, the resulting pruned adapters are defined as:
+
+\begin{equation}
+\Delta \widehat{W}_j = \alpha_{G_i} \hat{B}_j \hat{A}_j
+\end{equation}
+\end{comment}
+
+% \subsection{Hierarchical Grouping and Merging}
+
+% To maintain a fixed parameter budget regardless of the number of tasks, we employ a hierarchical grouping and merging strategy. We divide the tasks into $G$ groups, where $G$ is a hyperparameter determining the granularity of the merging process.
+
+% \subsubsection{Group Formation}
+
+% Given $N$ tasks and $G$ groups, we assign approximately $N/G$ tasks to each group. Specifically, the $g$-th group $\mathcal{G}_g$ contains tasks with indices in the range:
+
+% \begin{equation}
+%     \mathcal{G}_g = \{T_i : \lfloor (g-1) \cdot N/G \rfloor < i \leq \lfloor g \cdot N/G \rfloor\}
+% \end{equation}
+
+\paragraph{Intra-Group Concatenation}
+\label{sec:intra_group_concat}
+To obtain a single adapter per group, we concatenate all the LoRA modules within that group.
+Specifically, for the pruned adapter $\hat{\Delta W_i}$ associated with the group $G_j$, the group adapter $\Delta W_{G_j}$ is updated as follows:
+%Specifically, for a group $G_i$ containing $m$ adapters with indices $\{i_1, i_2, \dots, i_m\}$, we concatenate their pruned versions as follows:
+\begin{equation}
+\begin{aligned}
+    B_{G_j} &= [B_{G_j}, \hat{B}_{i}] \\
+    A_{G_j} &= [A_{G_j}; \hat{A}_{i}]
+\end{aligned}
+\end{equation}
+where $[x , y]$ denotes horizontal concatenation and $[x ; y]$ denotes vertical concatenation.
+%This results in a single LoRA module $\Delta W_{\mathcal{G}_i} = B_{\mathcal{G}_i}^\text{concat} A_{\mathcal{G}_i}^\text{concat}$ for each group $\mathcal{G}_i$.
+
+We found this intra-group combination phase to be critical for the overall performance of the final algorithm.
+Specifically, this step is primarily necessary to reduce the total number of adapters, which has a substantial impact on the effectiveness of the subsequent merging phase.
+In fact, as the number of modules increases, the merging procedures face greater difficulty in computing an optimal combination of all adapters, leading to an heightened interference among them and lower performance.
+We tested different combination techniques in this phase, like TIES \citep{10.5555/3666122.3666432}.
+However, we observed that the best results were achieved using a simple matrix concatenation to obtain the final group adapters.
+We attribute this to the fact that, while merging techniques such as TIES produce an output adapter with the same rank $r$ as the input LoRA modules, concatenation instead yields each $\Delta W_{G_i}$ with an expanded rank $r_{G_i} = m \cdot r$.
+Ultimately, this helps better preserving the features learned by LoRAs during their individual training while increasing the representation capabilities of the group adapter.
+
+\subsection{Model Inference}
+\label{sec:inference}
+The final stage of our method involves a global merging step, integrating all group adapters into a single module.
+This is necessary in class-incremental learning, where task identifiers are unavailable at inference time, making routing-based approaches unfeasible.
+Likewise, mixture-of-experts strategies would struggle to scale with long task sequences and introduce additional complexity for expert selection.
+By merging all adapters after training, HAM produces a unified model that supports inference across all tasks without requiring extra heuristics or task-specific mechanisms.
+
+After the adapters grouping phase, each group adapter is adjusted according to its importance factor $\alpha$, which serves to mitigate potential interefence arising from their combination.
+Consequently, equal weights are assigned to the merging algorithm, under the assumption that the $\alpha$ values provide sufficient scaling for effective integration.
+Therefore,
+%indicating with $G$ the number of groups,
+the final merged adapter is computed as:
+\begin{equation}
+%\Delta W_{\text{merged}} = \sum_{g=1}^{G} \beta_g B_g^{\text{concat}} A_g^{\text{concat}}
+%\Delta W_{\text{merged}} = \frac{1}{G}\sum_{g=1}^{G} B_g^{\text{concat}} A_g^{\text{concat}}
+\Delta W_\text{merged} = \frac{1}{M} \sum_{i=1}^M \alpha_{G_i} B_{G_i} A_{G_i}
+\end{equation}
+%with \( \beta_g = \frac{1}{G} \) for all \( g \).
+This merged adapter represents the final outcome of HAM's training phase.
+It encapsulates the accumulated knowledge coming from the entire training experience over time, while ensuring minimal interference across tasks.
+Such adapter $\Delta W_\text{merged}$ has a rank $r_\text{merged} = m \cdot r$, where $m$ is the number of adapters per group and $r$ is the rank of a single LoRA module.
+Therefore, our architecture expands the adapters representation space, enabling better handling of extended task sequences, while maintaining low complexity and a limited number of parameters, thanks to the considerable pruning phase performed prior to merging.
+The merged adapter is utilized to define the final model, starting from the pre-trained weights $W_0$.
+The model's updated weights are expressed as:
+\begin{equation}
+W_\text{final} = W_0 + \Delta W_{\text{merged}}
+\end{equation}
+Essentially, HAM produces a single model that can be used seamlessly for inference across all tasks encountered during training.
+
+In the following section, supported by a comprehensive experimental setup, we illustrate the critical role of HAM's training procedure in significantly enhancing the model's capacity to retain knowledge across a substantially larger set of tasks.
+Its effectiveness is demonstrated through numerous comparisons with both traditional CL baselines and more recent PEFT-based methods.
+
+% \subsection{HAMS-CL-LoRA-AG: Adaptive Grouping Based on Adapter Similarity}
+% Our second approach, HAMS-CL-LoRA with Adaptive Grouping (HAMS-CL-LoRA-AG), replaces the fixed group assignments with a dynamic grouping mechanism that places similar tasks in the same group. This approach can better capture task relationships and further improve knowledge transfer.
+% \subsubsection{Task Similarity Measurement}
+% For tasks $T_i$ and $T_j$, we define their similarity based on the correlation between their adapter representations. Specifically, we compute the similarity $S(T_i, T_j)$ as:
+% \begin{equation}
+% S(T_i, T_j) = \frac{|\langle \text{vec}(B_i A_i), \text{vec}(B_j A_j) \rangle|}{|\text{vec}(B_i A_i)| \cdot |\text{vec}(B_j A_j)|}
+% \end{equation}
+% where $\text{vec}(\cdot)$ denotes vectorization of a matrix, $\langle \cdot, \cdot \rangle$ is the inner product, and $|\cdot|$ is the Euclidean norm. This measure captures the cosine similarity between the effective weight changes introduced by the two adapters.
+% \subsubsection{Dynamic Group Assignment}
+% When a new task $T_i$ arrives, we compute its similarity with all existing groups and assign it to the most similar group if the similarity exceeds a threshold $\tau_{\text{sim}}$; otherwise, we create a new group:
+
+\section{Experiments}
+
+\subsection{Experimental Setup}
+%We evaluate HAM on two standard CL benchmarks and compare its performance with state-of-the-art methods. We also evaluate our approach in CUB-200, a fine-grained dataset where using only pre-trained models shows low performance \cite{radford2021learning}. This section details the experimental setup, presents the main results, and offers ablations and analyses of the outcomes.
+
+We evaluate HAM on two standard CL benchmarks, namely CIFAR-100 and Tiny-ImageNet, and on the more fine-grained CUB-200 dataset, where pre-trained models usually show poor performance \citep{radford2021learning}.
+CIFAR-100 \citep{krizhevsky2009learning} includes 60,000 images over 100 classes.
+CUB-200 \citep{wah2011caltech} consists of 11,788 bird images across 200 categories.
+Tiny-ImageNet \citep{Le2015TinyIV} is a downsized version of ImageNet \citep{deng2009imagenet}, with 100,000 images over 200 classes.
+We report two standard CL metrics: (i) \textbf{Average Accuracy (AA)}: mean accuracy over all tasks at the end of training; (ii) \textbf{Forgetting Measure (FM)}: average drop in accuracy from a task's peak to its final accuracy.
+Additionally, we run an efficiency analysis, showing both the training and inference times required by HAM and its competing baselines.
+
+As for the base model, we employed a ViT-B/16 backbone pretrained on ImageNet. For HAM, we set the LoRA rank to \(r=16\), apply pruning to retain the top 60\% of weights per adapter, and use \(G_\text{max}=2\) task groups. Training is done using the AdamW optimizer \citep{loshchilov2017decoupled}, with a learning rate of \(10^{-3}\) and batch size of 64.
+We compare against both standard and parameter-efficient continual learning methods. Standard baselines include fine-tuning (FT), Elastic Weight Consolidation (EWC) \citep{kirkpatrick2017overcoming} and Learning without Forgetting (LwF) \citep{li2017learning}, implemented via Avalanche’s \texttt{Naive}, \texttt{EWC} and \texttt{LwF} strategies \citep{avalanche}.
+Since our method involves a merging phases, we also benchmark it against widely used merging techniques, namely Linear Merging, TIES and DARE-TIES. In this cases, we train an adapter for each task before merging the entire set using the selected algorithm, leveraging the implementation from HuggingFace \texttt{peft} library \citep{peft}.
+Additionally, we incorporate the most recent and best-performing prompt-based and LoRA-based methods as PEFT baselines, using the same hyperparameters we employ for HAM.
+For L2P, DualPrompt and CODA-Prompt we used the implementation available in the \texttt{mammoth} library \citep{boschini2022class}.
+For SEMA, InfLoRA and SD-LoRA we used the official implementation from the authors.
+
+\newpage
+\subsection{Main Results}
+
+\paragraph{Accuracy}
+\AccTable
+In Table \ref{tab:acc_results}, we report accuracy results on three datasets over a training sequence of 50 tasks.
+As shown in the last column, HAM significantly outperforms state-of-the-art CL methods in this challenging setting, where task sequences are longer than standard scenarios.
+On the simpler datasets, \textit{i.e.} CIFAR-100 and Tiny-ImageNet, HAM achieves accuracy comparable to competing methods, nonetheless demonstrating greater consistency across benchmarks.
+More notably, on the fine-graned and challenging CUB-200 dataset, HAM delivers substantial accuracy improvements, where other methods struggle.
+
+\vspace{-2mm}
+\paragraph{Performance Across Different Sequence Lengths}
+To evaluate the effect of task sequence length, we conducted experiments with progressively longer sequences.
+As shown in Figure \ref{fig:combined}, HAM consistently achieves state-of-the-art performance across all sequence lengths, remaining the top-performing method in every case.
+Moreover, it exhibits the smallest accuracy degradation as tasks accumulate, whereas competing methods suffer sever drops.
+Most strikingly, Figure \ref{fig:CUB200} demonstrates that HAM maintains strong performance even in the extreme case of 100 tasks, whereas one of the best baselines, SD-LoRA, fails after 69 experiences due to GPU memory limitations.
+These findings validate HAM's ability to achieve top-tier performance, especially when dealing with long task sequences.
+Thanks to its superior efficiency over the strongest competing baselines, HAM represents a compelling and scalable solution for challenging and realistic CL scenarios.
+
+\begin{figure}
+    \centering
+    \begin{subfigure}[t]{0.3\linewidth}
+        \centering
+        \includegraphics[width=\linewidth]{img/cub200_trend.png}
+        \caption{Accuracy on CUB-200 with varying task counts.}
+        \label{fig:CUB200}
+    \end{subfigure}
+    \hspace{15mm}
+    \begin{subfigure}[t]{0.3\linewidth}
+        \centering
+        \raisebox{0mm}{\includegraphics[width=\linewidth]{img/cifar100_trend.png}}
+        \caption{Accuracy on CIFAR-100 with varying task counts.}
+        \label{fig:CIFAR100}
+    \end{subfigure}
+    \caption{Comparison of methods on CUB-200 and CIFAR-100 under different task splits.}
+    \label{fig:combined}
+    \vspace{-4mm}
+\end{figure}
+
+\vspace{-2mm}
+\paragraph{Forgetting}
+
+Another key metric we evaluate is forgetting, which measures the ability to retain knowledge in CL scenarios.
+The results, reported in Table \ref{tab:forg_results}, are obtained from the same setting as the one presented in Table \ref{tab:acc_results}.
+We emphasize that correctly interpreting forgetting results in isolation is challenging; a comprehensive understanding requires analyzing them in conjunction with overall accuracy.
+In fact, while DualPrompt achieves the lowest forgetting across all experiments, its accuracy performance is substantially weaker, falling about 9\% behind HAM on average.
+In contrast, when comparing with the strongest baselines in terms of accuracy, namely SEMA, InfLoRA and SD-LoRA, HAM not only achieves higher accuracy but also exhibits consistently lower forgetting.
+This highlights the effectiveness of our hierarchical approach in mitigating interference during the merging phase, ultimately improving both knowledge retention and predictive performance.
+
+\ForgTable
+
+\vspace{-2mm}
+\paragraph{Computational Efficiency}
+\begin{wrapfigure}[14]{r}{0.35\textwidth}
+\vspace{-4mm}
+  \begin{center}
+    \includegraphics[width=0.33\textwidth]{img/times.png}
+  \end{center}
+  \vspace{-4mm}
+  \caption{\footnotesize Training and inference times comparison. HAM is twice as fast as the best competing method, SD-LoRA.}
+  \label{fig:times}
+\end{wrapfigure}
+
+To assess computational efficiency, we compare HAM's training and inference times with SD-LoRA and InfLoRA, two strong PEFT-based CL baselines.
+Figure \ref{fig:times} reports the average per-task times on CIFAR-100 with 10 tasks, with inference times measured on the final model after training.
+HAM is substantially faster than the competing methods, both during training and inference.
+Notably, HAM is roughly twice as fast as SD-LoRA in both stages, while also delivering superior performance in terms of accuracy and reduced forgetting.
+This efficiency gains is largely due to HAM's hierarchical merging strategy and pruning approach, which reduce the number of active parameters and lower computational overhead throughout training and inference.
+
+\subsection{Ablation Studies}
+
+
+\paragraph{Similarity-based \textit{vs} Orthogonality Grouping}
+A fundamental design choice in HAM is grouping tasks by \textit{similarity} rather than \textit{orthogonality}. While orthogonal grouping might intuitively seem beneficial for maximizing diversity within groups, our experiments (Table \ref{tab:similarity_orthogonal}) demonstrate that similarity-based grouping consistently yields superior performance, with the advantage becoming more pronounced as the number of tasks increases.
+\SimOrthTable
+
+\vspace{-3mm}
+\paragraph{Group Adapters as Effective Intermediate Models}
+A surprising finding in our experiments is that the intermediate group adapters, created through concatenation and pruning, consistently outperform their constituent individual adapters.
+%Table~\ref{tab:group_performance} shows the performance of group adapters across different pruning ratios on CIFAR-100 with 10 tasks split into 2 groups.
+%The results reveal a \textit{non-monotonic} relationship between pruning and performance. At moderate pruning levels (k=0.4--0.8), group adapters achieve significant improvements over individual adapters.
+Table~\ref{tab:task_improvements} details the per-task gains at our selected $k=0.6$, showing that initially weaker tasks benefit most: Task 4 improves by +4.80\% and Task 8 by +3.70\%.
+%\textbf{Intuition behind optimal k:} The optimal range (k=0.4--0.8) can be understood through three regimes: (1) \textit{Under-pruning} (k>0.8) retains noise and task-specific artifacts; (2) \textit{Optimal pruning} (k=0.4--0.8) removes redundant parameters while preserving shared knowledge, acting as implicit regularization; (3) \textit{Over-pruning} (k<0.2) creates an information bottleneck, eliminating essential knowledge. 
+With $k=0.6$, we reduce parameters from 5.90M to 3.54M (1.67$\times$ reduction) while achieving +2.74\% accuracy improvement. This demonstrates that concatenation with moderate pruning is not merely a parameter reduction technique but an effective \textit{knowledge consolidation mechanism}.
+
+\AblGroupAda
+
+%\input{ablation_wraptable}
+\input{ablation_nowrap}
+
+
+\section{Conclusion}
+This study introduces Hierarchical Adapters Merging (HAM), a novel approach to LoRA merging designed for Continual Learning.
+HAM follows a two-step merging procedure:
+first, it clusters and concatenates similar adapters;
+then, it scales them using group-specific importance factors before performing group-wise merging.
+Extensive experiments validate its effectiveness, showing superior performance compared to state-of-the-art techniques across long task sequences, reducing interference among adapters and enhancing transfer learning between tasks.
+
+\vspace{-2mm}
+\paragraph{Limitations and Future Work}
+In this work, we introduced a CL method that employs a PEFT method, namely LoRA.
+We selected this particular methodology because of its balance between learning capabilities and computational complexity.
+However, it is theoretically possible to use other PEFT methods, \textit{e.g.} prompts, and it would be interesting to assess the differences in performance when changing PEFT technique.
+Additionally, one of the main limitation of our method lies in the fact that the final adapted model is still available only at the end of the training phase, even if the grouping is done incrementally.
+Possible future works can be directed towards a variation of such method that enables an online adapters merging.
+
+%\section*{Acknowledgments}
+%Research partly funded by Leonardo Labs and  PNRR - M4C2 - Investimento 1.3, Partenariato Esteso PE00000013 - ”FAIR - Future Artificial Intelligence Research” - Spoke 1 ”Human-centered AI”, funded by the European Commission under the NextGeneration EU programme.
+
+
+
+\bibliographystyle{iclr2026_conference}
+\bibliography{references.bib}
+
+\newpage
+\appendix
+\section{Appendix}
+\subsection{HAM Algorithm}
+In this section, we detail the HAM algorithm through pseudo-code presented in Algorithm \ref{alg:HAM}, offering a clear and reproducible outline of its computational steps.
+\Algo
+
+\subsection{Declaration on Generative AI}
+  
+ During the preparation of this work, the authors used OpenAI ChatGPT-4o for grammar and spelling check, paraphrase and reword. After using this tool, the authors reviewed and edited the content as needed and take full responsibility for the publication’s content. 
+
+\end{document}

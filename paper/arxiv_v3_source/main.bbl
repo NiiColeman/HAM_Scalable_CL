@@ -1,0 +1,179 @@
+\begin{thebibliography}{33}
+\providecommand{\natexlab}[1]{#1}
+\providecommand{\url}[1]{\texttt{#1}}
+\expandafter\ifx\csname urlstyle\endcsname\relax
+  \providecommand{\doi}[1]{doi: #1}\else
+  \providecommand{\doi}{doi: \begingroup \urlstyle{rm}\Url}\fi
+
+\bibitem[Boschini et~al.(2022)Boschini, Bonicelli, Buzzega, Porrello, and Calderara]{boschini2022class}
+Matteo Boschini, Lorenzo Bonicelli, Pietro Buzzega, Angelo Porrello, and Simone Calderara.
+\newblock Class-incremental continual learning into the extended der-verse.
+\newblock \emph{IEEE Transactions on Pattern Analysis and Machine Intelligence}, 2022.
+
+\bibitem[Carta et~al.(2023)Carta, Pellegrini, Cossu, Hemati, and Lomonaco]{avalanche}
+Antonio Carta, Lorenzo Pellegrini, Andrea Cossu, Hamed Hemati, and Vincenzo Lomonaco.
+\newblock Avalanche: A pytorch library for deep continual learning.
+\newblock \emph{Journal of Machine Learning Research}, 24\penalty0 (363):\penalty0 1--6, 2023.
+\newblock URL \url{http://jmlr.org/papers/v24/23-0130.html}.
+
+\bibitem[Chaudhry et~al.(2019)Chaudhry, Rohrbach, Elhoseiny, Ajanthan, and Torr]{chaudhry2019tiny}
+Arslan Chaudhry, Marcus Rohrbach, Mohamed Elhoseiny, Thalaiyasingam Ajanthan, and Philip~HS Torr.
+\newblock Tiny episodic memories in continual learning.
+\newblock In \emph{arXiv preprint arXiv:1902.10486}, 2019.
+
+\bibitem[Coleman et~al.(2024)Coleman, Quarantiello, Hurtado, and Lomonaco]{coleman2024adaptive}
+Eric~Nuertey Coleman, Luigi Quarantiello, Julio Hurtado, and Vincenzo Lomonaco.
+\newblock Adaptive lora merging for efficient domain incremental learning.
+\newblock In \emph{Adaptive Foundation Models: Evolving AI for Personalized and Efficient Learning}, 2024.
+
+\bibitem[Coleman et~al.(2025)Coleman, Quarantiello, Liu, Yang, Mukherjee, Hurtado, and Lomonaco]{coleman2025parameter}
+Eric~Nuertey Coleman, Luigi Quarantiello, Ziyue Liu, Qinwen Yang, Samrat Mukherjee, Julio Hurtado, and Vincenzo Lomonaco.
+\newblock Parameter-efficient continual fine-tuning: A survey.
+\newblock \emph{arXiv preprint arXiv:2504.13822}, 2025.
+
+\bibitem[Deng et~al.(2009)Deng, Dong, Socher, Li, Li, and Fei-Fei]{deng2009imagenet}
+Jia Deng, Wei Dong, Richard Socher, Li-Jia Li, Kai Li, and Li~Fei-Fei.
+\newblock Imagenet: A large-scale hierarchical image database.
+\newblock In \emph{2009 IEEE Conference on Computer Vision and Pattern Recognition}, pp.\  248--255. IEEE, 2009.
+
+\bibitem[Han et~al.(2024)Han, Gao, Liu, Zhang, and Zhang]{han2024parameterefficientfinetuninglargemodels}
+Zeyu Han, Chao Gao, Jinyang Liu, Jeff Zhang, and Sai~Qian Zhang.
+\newblock Parameter-efficient fine-tuning for large models: A comprehensive survey, 2024.
+\newblock URL \url{https://arxiv.org/abs/2403.14608}.
+
+\bibitem[Houlsby et~al.(2019)Houlsby, Giurgiu, Jastrzebski, Morrone, De~Laroussilhe, Gesmundo, Attariyan, and Gelly]{houlsby2019parameter}
+Neil Houlsby, Andrei Giurgiu, Stanislaw Jastrzebski, Bruna Morrone, Quentin De~Laroussilhe, Andrea Gesmundo, Mohammad Attariyan, and Sylvain Gelly.
+\newblock Parameter-efficient transfer learning for nlp.
+\newblock In \emph{Proceedings of the 36th International Conference on Machine Learning (ICML)}, pp.\  2790--2799, 2019.
+
+\bibitem[Hu et~al.(2021)Hu, Shen, Wallis, Allen-Zhu, Li, Wang, Wang, Chen, et~al.]{hu2021}
+Edward~J Hu, Yelong Shen, Phillip Wallis, Zeyuan Allen-Zhu, Yuanzhi Li, Shean Wang, Lu~Wang, Weizhu Chen, et~al.
+\newblock Lora: Low-rank adaptation of large language models.
+\newblock \emph{arXiv preprint arXiv:2106.09685}, 2021.
+\newblock URL \url{https://arxiv.org/abs/2106.09685}.
+
+\bibitem[Ilharco et~al.(2023)Ilharco, Ribeiro, Wortsman, Gururangan, Schmidt, Hajishirzi, and Farhadi]{ilharco2023editingmodelstaskarithmetic}
+Gabriel Ilharco, Marco~Tulio Ribeiro, Mitchell Wortsman, Suchin Gururangan, Ludwig Schmidt, Hannaneh Hajishirzi, and Ali Farhadi.
+\newblock Editing models with task arithmetic, 2023.
+\newblock URL \url{https://arxiv.org/abs/2212.04089}.
+
+\bibitem[Kirkpatrick et~al.(2017)Kirkpatrick, Pascanu, Rabinowitz, Veness, Desjardins, Rusu, Milan, Quan, Ramalho, Grabska-Barwi{\'n}ska, et~al.]{kirkpatrick2017overcoming}
+James Kirkpatrick, Razvan Pascanu, Neil Rabinowitz, Joel Veness, Guillaume Desjardins, Andrei~A Rusu, Kieran Milan, John Quan, Tiago Ramalho, Agnieszka Grabska-Barwi{\'n}ska, et~al.
+\newblock Overcoming catastrophic forgetting in neural networks.
+\newblock \emph{Proceedings of the National Academy of Sciences}, 114\penalty0 (13):\penalty0 3521--3526, 2017.
+\newblock \doi{10.1073/pnas.1611835114}.
+
+\bibitem[Krizhevsky et~al.(2009)Krizhevsky, Hinton, et~al.]{krizhevsky2009learning}
+Alex Krizhevsky, Geoffrey Hinton, et~al.
+\newblock Learning multiple layers of features from tiny images.
+\newblock 2009.
+
+\bibitem[Le \& Yang(2015)Le and Yang]{Le2015TinyIV}
+Ya~Le and Xuan~S. Yang.
+\newblock Tiny imagenet visual recognition challenge.
+\newblock 2015.
+
+\bibitem[Li \& Hoiem(2017)Li and Hoiem]{li2017learning}
+Zhizhong Li and Derek Hoiem.
+\newblock Learning without forgetting.
+\newblock \emph{IEEE transactions on pattern analysis and machine intelligence}, 40\penalty0 (12):\penalty0 2935--2947, 2017.
+
+\bibitem[Liang \& Li(2024)Liang and Li]{liang2024inflora}
+Yan-Shuo Liang and Wu-Jun Li.
+\newblock Inflora: Interference-free low-rank adaptation for continual learning.
+\newblock In \emph{Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition}, pp.\  23638--23647, 2024.
+
+\bibitem[Loshchilov \& Hutter(2017)Loshchilov and Hutter]{loshchilov2017decoupled}
+Ilya Loshchilov and Frank Hutter.
+\newblock Decoupled weight decay regularization.
+\newblock \emph{arXiv preprint arXiv:1711.05101}, 2017.
+
+\bibitem[Mallya \& Lazebnik(2018)Mallya and Lazebnik]{mallya2018packnet}
+Arun Mallya and Svetlana Lazebnik.
+\newblock Packnet: Adding multiple tasks to a single network by iterative pruning.
+\newblock In \emph{Proceedings of the IEEE Conference on Computer Vision and Pattern Recognition (CVPR)}, pp.\  7765--7773, 2018.
+\newblock \doi{10.1109/CVPR.2018.00810}.
+
+\bibitem[Mangrulkar et~al.(2022)Mangrulkar, Gugger, Debut, Belkada, Paul, and Bossan]{peft}
+Sourab Mangrulkar, Sylvain Gugger, Lysandre Debut, Younes Belkada, Sayak Paul, and Benjamin Bossan.
+\newblock Peft: State-of-the-art parameter-efficient fine-tuning methods.
+\newblock \url{https://github.com/huggingface/peft}, 2022.
+
+\bibitem[Marczak et~al.(2024)Marczak, Twardowski, Trzciński, and Cygert]{marczak2024magmaxleveragingmodelmerging}
+Daniel Marczak, Bartłomiej Twardowski, Tomasz Trzciński, and Sebastian Cygert.
+\newblock Magmax: Leveraging model merging for seamless continual learning, 2024.
+\newblock URL \url{https://arxiv.org/abs/2407.06322}.
+
+\bibitem[Radford et~al.(2021)Radford, Kim, Hallacy, Ramesh, Goh, Agarwal, Sastry, Askell, Mishkin, Clark, et~al.]{radford2021learning}
+Alec Radford, Jong~Wook Kim, Chris Hallacy, Aditya Ramesh, Gabriel Goh, Sandhini Agarwal, Girish Sastry, Amanda Askell, Pamela Mishkin, Jack Clark, et~al.
+\newblock Learning transferable visual models from natural language supervision.
+\newblock In \emph{International conference on machine learning}, pp.\  8748--8763. PmLR, 2021.
+
+\bibitem[Rebuffi et~al.(2017)Rebuffi, Kolesnikov, Sperl, and Lampert]{rebuffi2017icarl}
+Sylvestre-Alvise Rebuffi, Alexander Kolesnikov, Georg Sperl, and Christoph~H Lampert.
+\newblock icarl: Incremental classifier and representation learning.
+\newblock In \emph{Proceedings of the IEEE Conference on Computer Vision and Pattern Recognition (CVPR)}, pp.\  2001--2010, 2017.
+\newblock \doi{10.1109/CVPR.2017.587}.
+
+\bibitem[Ren et~al.(2024)Ren, Shi, Wu, Zhang, Ren, de~Rijke, Chen, and Pei]{ren2024melora}
+Pengjie Ren, Chengshun Shi, Shiguang Wu, Mengqi Zhang, Zhaochun Ren, Maarten de~Rijke, Zhumin Chen, and Jiahuan Pei.
+\newblock Melora: mini-ensemble low-rank adapters for parameter-efficient fine-tuning.
+\newblock \emph{arXiv preprint arXiv:2402.17263}, 2024.
+
+\bibitem[Rusu et~al.(2016)Rusu, Rabinowitz, Desjardins, Soyer, Kirkpatrick, Kavukcuoglu, Pascanu, and Hadsell]{rusu2016progressive}
+Andrei~A Rusu, Neil~C Rabinowitz, Guillaume Desjardins, Hubert Soyer, James Kirkpatrick, Koray Kavukcuoglu, Razvan Pascanu, and Raia Hadsell.
+\newblock Progressive neural networks.
+\newblock In \emph{arXiv preprint arXiv:1606.04671}, 2016.
+
+\bibitem[Smith et~al.(2023)Smith, Karlinsky, Gutta, Cascante-Bonilla, Kim, Arbelle, Panda, Feris, and Kira]{Smith_2023_CVPR}
+James~Seale Smith, Leonid Karlinsky, Vyshnavi Gutta, Paola Cascante-Bonilla, Donghyun Kim, Assaf Arbelle, Rameswar Panda, Rogerio Feris, and Zsolt Kira.
+\newblock Coda-prompt: Continual decomposed attention-based prompting for rehearsal-free continual learning.
+\newblock In \emph{Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR)}, pp.\  11909--11919, June 2023.
+
+\bibitem[Tang et~al.(2025)Tang, Yang, Shen, Luo, Hu, Du, and Tao]{tang2025merging}
+Anke Tang, Enneng Yang, Li~Shen, Yong Luo, Han Hu, Bo~Du, and Dacheng Tao.
+\newblock Merging models on the fly without retraining: A sequential approach to scalable continual model merging.
+\newblock \emph{arXiv preprint arXiv:2501.09522}, 2025.
+
+\bibitem[Vaswani et~al.(2017)Vaswani, Shazeer, Parmar, Uszkoreit, Jones, Gomez, Kaiser, and Polosukhin]{DBLP:journals/corr/VaswaniSPUJGKP17}
+Ashish Vaswani, Noam Shazeer, Niki Parmar, Jakob Uszkoreit, Llion Jones, Aidan~N. Gomez, Lukasz Kaiser, and Illia Polosukhin.
+\newblock Attention is all you need.
+\newblock \emph{CoRR}, abs/1706.03762, 2017.
+\newblock URL \url{http://arxiv.org/abs/1706.03762}.
+
+\bibitem[Wah et~al.(2011)Wah, Branson, Welinder, Perona, and Belongie]{wah2011caltech}
+Catherine Wah, Steve Branson, Peter Welinder, Pietro Perona, and Serge Belongie.
+\newblock The caltech-ucsd birds-200-2011 dataset.
+\newblock 2011.
+
+\bibitem[Wang et~al.(2022{\natexlab{a}})Wang, Zhang, Ebrahimi, Sun, Zhang, Lee, Ren, Su, Perot, Dy, et~al.]{wang2022dualprompt}
+Zifeng Wang, Zizhao Zhang, Sayna Ebrahimi, Ruoxi Sun, Han Zhang, Chen-Yu Lee, Xiaoqi Ren, Guolong Su, Vincent Perot, Jennifer Dy, et~al.
+\newblock Dualprompt: Complementary prompting for rehearsal-free continual learning.
+\newblock \emph{European Conference on Computer Vision}, 2022{\natexlab{a}}.
+
+\bibitem[Wang et~al.(2022{\natexlab{b}})Wang, Zhang, Lee, Zhang, Sun, Ren, Su, Perot, Dy, and Pfister]{wang2022learning}
+Zifeng Wang, Zizhao Zhang, Chen-Yu Lee, Han Zhang, Ruoxi Sun, Xiaoqi Ren, Guolong Su, Vincent Perot, Jennifer Dy, and Tomas Pfister.
+\newblock Learning to prompt for continual learning.
+\newblock In \emph{Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition}, pp.\  139--149, 2022{\natexlab{b}}.
+
+\bibitem[Wu et~al.()Wu, Piao, Huang, Wang, Li, Pfister, Meng, Ma, and Wei]{wu2025}
+Yichen Wu, Hongming Piao, Long-Kai Huang, Renzhen Wang, Wanhua Li, Hanspeter Pfister, Deyu Meng, Kede Ma, and Ying Wei.
+\newblock Sd-lora: Scalable decoupled low-rank adaptation for class incremental learning.
+\newblock In \emph{The Thirteenth International Conference on Learning Representations}.
+
+\bibitem[Yadav et~al.(2023)Yadav, Tam, Choshen, Raffel, and Bansal]{10.5555/3666122.3666432}
+Prateek Yadav, Derek Tam, Leshem Choshen, Colin Raffel, and Mohit Bansal.
+\newblock Ties-merging: resolving interference when merging models.
+\newblock In \emph{Proceedings of the 37th International Conference on Neural Information Processing Systems}, NIPS '23, Red Hook, NY, USA, 2023. Curran Associates Inc.
+
+\bibitem[Yu et~al.(2024)Yu, Yu, Yu, Huang, and Li]{yu2024languagemodelssupermario}
+Le~Yu, Bowen Yu, Haiyang Yu, Fei Huang, and Yongbin Li.
+\newblock Language models are super mario: Absorbing abilities from homologous models as a free lunch, 2024.
+\newblock URL \url{https://arxiv.org/abs/2311.03099}.
+
+\bibitem[Zenke et~al.(2017)Zenke, Poole, and Ganguli]{zenke2017continual}
+Friedemann Zenke, Ben Poole, and Surya Ganguli.
+\newblock Continual learning through synaptic intelligence.
+\newblock In \emph{Proceedings of the 34th International Conference on Machine Learning (ICML)}, pp.\  3987--3995, 2017.
+
+\end{thebibliography}

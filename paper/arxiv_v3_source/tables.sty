@@ -1,0 +1,398 @@
+\newcommand\Algo{
+\topskip=0pt
+\begin{algorithm}
+\caption{HAM: Hierarchical Adapters Merging Algorithm}
+\label{alg:HAM}
+\begin{algorithmic}[1]
+\REQUIRE Task sequence $\mathcal{T} = \{T_1, T_2, \ldots, T_n\}$, base model parameters $\theta_0$, LoRA rank $r$, similarity threshold $\tau$, maximum number of groups $g_{\text{max}}$
+\ENSURE Final merged model $\theta_{\text{final}}$
+
+\STATE Initialize adapter set $\mathcal{A} = \emptyset$, scaling factors $\boldsymbol{\alpha} = \emptyset$, group set $\mathcal{G} = \emptyset$
+
+\FOR{each task $T_i$ in $\mathcal{T}$}
+    \STATE Initialize LoRA adapter $\Delta W_i$ with rank $r$
+    \STATE Initialize scaling factor $\alpha_i = 1.0$
+    \FOR{each training batch $(x, y)$ from $T_i$}
+        \STATE Compute output: $h = \theta_0(x) + \sum_{j=1}^{i} \alpha_j \cdot \Delta W_j(x)$
+        \STATE Update $\Delta W_i$, $\alpha_i$, and classifier parameters using loss computed from $h$ and $y$
+    \ENDFOR
+    \STATE Add $\Delta W_i$ to $\mathcal{A}$, $\alpha_i$ to $\boldsymbol{\alpha}$
+    \STATE Assign $T_i$ to an existing group in $\mathcal{G}$ or create a new group based on similarity with previous tasks
+    \IF{number of groups $|\mathcal{G}| > g_{\text{max}}$}
+        \STATE Merge the most similar groups in $\mathcal{G}$
+    \ENDIF
+    \FOR{each group $G_j$ in $\mathcal{G}$}
+    \STATE Compute group adapter: $\Delta W_{G_j} = \text{Concat}\left( \left\{ \alpha_t \cdot \Delta W_t \mid t \in G_j \right\} \right)$
+\ENDFOR
+\ENDFOR
+
+
+
+\IF{number of groups $|\mathcal{G}| = 1$}
+    \STATE Set $\theta_{\text{final}} = \theta_0 + \Delta W_{G_1}$
+\ELSE
+    \STATE Merge group adapters using equal weights: $\theta_{\text{final}} = \theta_0 + \text{TIES\_Merge}\left( \left\{ \Delta W_{G_j} \right\}, w = \text{equal} \right)$
+\ENDIF
+
+\RETURN $\theta_{\text{final}}$
+\end{algorithmic}
+\end{algorithm}}
+
+
+\newcommand\AccForTable{\begin{table*}[t]
+    \centering
+    \begin{tabular}{lcccccc}
+        \toprule
+        \textbf{Method} & \multicolumn{2}{c}{\textbf{CIFAR-100}} & \multicolumn{2}{c}{\textbf{CUB-200}} & \multicolumn{2}{c}{\textbf{Tiny-ImageNet}} \\
+        \cmidrule(lr){2-3} \cmidrule(lr){4-5} \cmidrule(lr){6-7} &
+        \textbf{AA} & \textbf{FM} & \textbf{AA} & \textbf{FM} &  \textbf{AA} & \textbf{FM}\\
+        \midrule
+        Fine-Tuning & 1.90 \tiny{$\pm$ 0.1} & 97.63 \tiny{$\pm$ 0.67} & 0.52 \tiny{$\pm$} 0.1 & 24.4 \tiny{$\pm$ 2.86} & 2.52 \tiny{$\pm$} 0.45 & 97.95 \tiny{$\pm$ 0.55}\\
+        EWC & 1.96 \tiny{$\pm$} 0.1 & 97.63 \tiny{$\pm$ 0.5} & 0.86 \tiny{$\pm$} 0.36 & 26.26 \tiny{$\pm$ 4.31} & 3.12 \tiny{$\pm$} 0.89 & 96.62 \tiny{$\pm$ 0.99}\\
+        LWF & 2.35 \tiny{$\pm$} 0.35 & 98.72 \tiny{$\pm$ 0.33} & 9.97 \tiny{$\pm$} 1.3 & 14.29 \tiny{$\pm$ 2.46} &-&- \\
+        \midrule
+        Linear Merging & 64.29 \tiny{$\pm$} 2.98  & 31.79 \tiny{$\pm$} 2.11& 45.04 \tiny{$\pm$} 1.43 & 29.17\tiny{$\pm$ 1.40}& 80.13 \tiny{$\pm$} 0.694  & 16.50 \tiny{$\pm$} 1.11\\
+        TIES & 62.53 \tiny{$\pm$} 0.78& 30 \tiny{$\pm$} 2.04& 42.31 \tiny{$\pm$} 1.04 &29.18 \tiny{$\pm$ 1.39}&70.19 \tiny{$\pm$} 0.12&17.94 \tiny{$\pm$ 20.2}\\
+        DARE\_TIES & 62.70 \tiny{$\pm$} 2.04&31.04 \tiny{$\pm$} 2.14& 42.30 \tiny{$\pm$} 1.21 & 29.10 \tiny{$\pm$ 2.17}& 69.65 \tiny{$\pm$} 0.233  & 17.53 \tiny{$\pm$} 0.34\\
+        \midrule
+        L2P & 62.55 \tiny{$\pm$} 2.04 & 18.44 \tiny{$\pm$} 0.64 & 43.25 \tiny{$\pm$} 2.01 & 5.53 \tiny{$\pm$} 1.19 & 58.16 \tiny{$\pm$} 0.69 & 6.83 \tiny{$\pm$} 0.90\\
+        Dual-Prompt & 61.25 \tiny{$\pm$} 0.44& 10.58 \tiny{$\pm$} 1.66 & 49.44 \tiny{$\pm$} 1.81 &8.53 \tiny{$\pm$ }2.05  & 74.83 \tiny{$\pm$} 0.26&5.85 \tiny{$\pm$} 0.52\\
+        CODA-Prompt & 32.45 \tiny{$\pm$} 0.47 &13.30 \tiny{$\pm$} 0.64 & 41.18 \tiny{$\pm$} 0.75 &11.78 \tiny{$\pm$} 1.18 & 52.65 \tiny{$\pm$} 0.34 &12.29 \tiny{$\pm$} 1.98 \\
+        \midrule
+        %Adaptive LoRA Merging & & & \\
+        SEMA &65.86 \tiny{$\pm$ 0.34}& 14.67 \tiny{$\pm$} 0.67&32.02 \tiny{$\pm$ 3.16}&13.26 \tiny{$\pm$} 1.32&83.56 \tiny{$\pm$} 0.57&10.86 \tiny{$\pm$} 0.77\\
+        InfLoRA & 49.1 \tiny{$\pm$} 4.4 & 23.41 \tiny{$\pm$ 3.84} & 36.02 \tiny{$\pm$} 3.26 & 46.26 \tiny{$\pm$ 3.68} & 65.7 \tiny{$\pm$} 0.66 & 19.32 \tiny{$\pm$} 1.82\\
+        SD-LoRA & 71.63 \tiny{$\pm$} 0.67 &12.24 \tiny{$\pm$} 1.45 & 47.56 \tiny{$\pm$} 3.77 & 33.15 \tiny{$\pm$} 1.45 & 79.48 \tiny{$\pm$} 2.09  & 10.63 \tiny{$\pm$} 4.0 \\
+        \midrule
+        HAM & \textbf{71.78 \tiny{$\pm$} 2.24} &10.98 \tiny{$\pm$} 0.77 & \textbf{55.17 \tiny{$\pm$} 1.04} &12.94 \tiny{$\pm$} 1.65 & {83.29 \tiny{$\pm$} 0.31} & 5.32 \tiny{$\pm$} 0.45 \\
+        \bottomrule
+    \end{tabular}
+    \caption{Average Accuracy (\%, $\uparrow$) and Forgetting Measure (\%, $\downarrow$) after learning all tasks across three benchmarks. Each scenario contains 50 tasks, and all methods were trained for the same amount of epochs.}
+    \label{tab:results}
+\end{table*}}
+
+\newcommand\AccTable{
+\begin{table*}
+    \centering
+    \scalebox{0.85}{
+    \begin{tabular}{lcccc}
+        \toprule
+        \textbf{Method} & \textbf{CIFAR-100} & \textbf{CUB-200} & \textbf{Tiny-ImageNet} & \textbf{Average} \\
+        %\cmidrule(lr){2-3} \cmidrule(lr){4-5} \cmidrule(lr){6-7} &
+        \midrule
+        Fine-Tuning & 1.90 \tiny{$\pm$ 0.1} & 0.52 \tiny{$\pm$} 0.1 & 2.52 \tiny{$\pm$} 0.45 & 3.26 \tiny{$\pm$} 0.16\\
+        EWC & 1.96 \tiny{$\pm$} 0.1 & 0.86 \tiny{$\pm$} 0.36 & 3.12 \tiny{$\pm$} 0.89 & 1.98 \tiny{$\pm$} 0.32\\
+        LWF & 2.35 \tiny{$\pm$} 0.35 & 9.97 \tiny{$\pm$} 1.3 & 4.1 \tiny{$\pm$} 0.2 & 5.47 \tiny{$\pm$} 0.45\\
+        \midrule
+        Linear Merging & 64.29 \tiny{$\pm$} 2.98 & 45.04 \tiny{$\pm$} 1.43 & 80.13 \tiny{$\pm$} 0.694 & 63.15 \tiny{$\pm$} 1.13\\
+        TIES & 62.53 \tiny{$\pm$} 0.78 & 42.31 \tiny{$\pm$} 1.04 & 70.19 \tiny{$\pm$} 0.12 & 58.34 \tiny{$\pm$} 0.44\\
+        DARE\_TIES & 62.70 \tiny{$\pm$} 2.04 & 42.30 \tiny{$\pm$} 1.21 & 69.65 \tiny{$\pm$} 0.233 & 58.22 \tiny{$\pm$} 0.79\\
+        \midrule
+        L2P & 62.55 \tiny{$\pm$} 2.04 & 43.25 \tiny{$\pm$} 2.01 & 58.16 \tiny{$\pm$} 0.69 & 54.65 \tiny{$\pm$} 0.98\\
+        Dual-Prompt & 61.25 \tiny{$\pm$} 0.44 & 49.44 \tiny{$\pm$} 1.81 & 74.83 \tiny{$\pm$} 0.26 & 61.84 \tiny{$\pm$} 0.63\\
+        CODA-Prompt & 32.45 \tiny{$\pm$} 0.47 & 41.18 \tiny{$\pm$} 0.75 & 52.65 \tiny{$\pm$} 0.34 & 40.1 \tiny{$\pm$} 0.32\\
+        \midrule
+        %Adaptive LoRA Merging & & & \\
+        SEMA &65.86 \tiny{$\pm$ 0.34} & 32.02 \tiny{$\pm$ 3.16} & \textbf{83.56 \tiny{$\pm$} 0.57} & 60.48 \tiny{$\pm$} 1.08\\
+        InfLoRA & 49.1 \tiny{$\pm$} 4.4 & 36.02 \tiny{$\pm$} 3.26 & 65.7 \tiny{$\pm$} 0.66 & 50.27 \tiny{$\pm$} 1.84\\
+        SD-LoRA & 71.63 \tiny{$\pm$} 0.67 & 47.56 \tiny{$\pm$} 3.77 & 79.48 \tiny{$\pm$} 2.09 & 66.22 \tiny{$\pm$} 1.45\\
+        \midrule
+        HAM & \textbf{71.78 \tiny{$\pm$} 2.24} & \textbf{55.17 \tiny{$\pm$} 1.04} & {83.29 \tiny{$\pm$} 0.31} & \textbf{70.08 \tiny{$\pm$} 0.83}\\
+        \bottomrule
+    \end{tabular}}
+    \caption{Average Accuracy (\%, $\uparrow$) after training on 50 tasks across three benchmarks. We also report the average forgetting across datasets for an overall comparison. All methods were trained under identical key hyperparameters (\textit{e.g.} LoRA rank and alpha, number of epochs).}
+    \label{tab:acc_results}
+    \vspace{-4mm}
+\end{table*}}
+
+\newcommand\ForgTable{\begin{table*}
+    \centering
+    \scalebox{0.85}{
+    \begin{tabular}{lcccc}
+        \toprule
+        \textbf{Method} & \textbf{CIFAR-100} & \textbf{CUB-200} & \textbf{Tiny-ImageNet} & \textbf{Average} \\
+        \midrule
+        Fine-Tuning & 97.63 \tiny{$\pm$ 0.67} & 24.4 \tiny{$\pm$ 2.86} & 97.95 \tiny{$\pm$ 0.55} & 73.33 \tiny{$\pm$} 1.00\\
+        EWC & 97.63 \tiny{$\pm$ 0.5} & 26.26 \tiny{$\pm$ 4.31} & 96.62 \tiny{$\pm$ 0.99} & 73.50 \tiny{$\pm$} 1.48\\
+        LWF & 98.72 \tiny{$\pm$ 0.33} & 14.29 \tiny{$\pm$ 2.46} & 95.22 \tiny{$\pm$} 0.5 & 69.41 \tiny{$\pm$} 0.84\\
+        \midrule
+        Linear Merging & 31.79 \tiny{$\pm$} 2.11 & 29.17\tiny{$\pm$ 1.40} & 16.50 \tiny{$\pm$} 1.11 & 25.82 \tiny{$\pm$} 0.92\\
+        TIES & 30 \tiny{$\pm$} 2.04 & 29.18 \tiny{$\pm$ 1.39} & 17.94 \tiny{$\pm$ 20.2} & 25.71 \tiny{$\pm$} 6.78\\
+        DARE\_TIES & 31.04 \tiny{$\pm$} 2.14 & 29.10 \tiny{$\pm$ 2.17} & 17.53 \tiny{$\pm$} 0.34 & 25.89 \tiny{$\pm$} 1.02\\
+        \midrule
+        L2P & 18.44 \tiny{$\pm$} 0.64 & 5.53 \tiny{$\pm$} 1.19 & 6.83 \tiny{$\pm$} 0.90 & 10.27 \tiny{$\pm$} 0.54\\
+        Dual-Prompt & 10.58 \tiny{$\pm$} 1.66 & 8.53 \tiny{$\pm$ }2.05 & 5.85 \tiny{$\pm$} 0.52 & 8.32 \tiny{$\pm$} 0.90\\
+        CODA-Prompt & 13.30 \tiny{$\pm$} 0.64 & 11.78 \tiny{$\pm$} 1.18 & 12.29 \tiny{$\pm$} 1.98 & 12.46 \tiny{$\pm$} 0.80\\
+        \midrule
+        %Adaptive LoRA Merging & & & \\
+        SEMA & 14.67 \tiny{$\pm$} 0.67 & 13.26 \tiny{$\pm$} 1.32 & 10.86 \tiny{$\pm$} 0.77 & 12.93 \tiny{$\pm$} 0.56\\
+        InfLoRA & 23.41 \tiny{$\pm$ 3.84} & 46.26 \tiny{$\pm$ 3.68} & 19.32 \tiny{$\pm$} 1.82 & 29.66 \tiny{$\pm$} 1.87\\
+        SD-LoRA & 12.24 \tiny{$\pm$} 1.45 & 33.15 \tiny{$\pm$} 1.45 & 10.63 \tiny{$\pm$} 4.0 & 18.67 \tiny{$\pm$} 1.50\\
+        \midrule
+        HAM & 10.98 \tiny{$\pm$} 0.77 & 12.94 \tiny{$\pm$} 1.65 & 5.32 \tiny{$\pm$} 0.45 & 9.75 \tiny{$\pm$} 0.63\\
+        \bottomrule
+    \end{tabular}}
+    \caption{Forgetting Measure (\%, $\downarrow$) after training on 50 tasks across three benchmarks. We also report the average forgetting across datasets for an overall comparison. All methods were trained under identical key hyperparameters (\textit{e.g.} LoRA rank and alpha, number of epochs).}
+    \label{tab:forg_results}
+    \vspace{-6mm}
+\end{table*}}
+
+\newcommand\effTableOld{
+\begin{table}[h]
+    \centering
+    %\renewcommand{\arraystretch}{1.2}
+    \begin{tabular}{p{3.5cm} | p{2cm} p{2.5cm} | p{2cm} p{1.8cm}}
+        \hline
+        \textbf{Method} & \multicolumn{2}{c|}{\textbf{Training Time (s)}} & \multicolumn{2}{c}{\textbf{Inference Time (s)}} \\
+                        & Avg/Task& Total & Avg/Task& Total \\
+        \hline
+        SD-LoRA & 318.22 & 3182.17 & 7.11& 71.17\\
+        InfLoRA & 196.89 & 1968.89 & 4.23 & 42.32 \\
+        HAM     & \textbf{170.61} & \textbf{1706.06} & \textbf{3.22}& \textbf{30.22} \\
+        \hline
+    \end{tabular}
+    \caption{Comparison of training and inference times between SD-LoRA and HAM on CIFAR-100. HAM is significantly more efficient in both phases.}
+    \label{tab:timing_comparison}
+\end{table}}
+
+\newcommand\effTable{
+%\begin{table}[h]
+\begin{wraptable}{r}{70mm}
+    \centering
+    %\renewcommand{\arraystretch}{1.2}
+    \scalebox{0.90}{
+    \begin{tabular}{m{15mm} m{26mm} L m{28mm}}%{lcLc}
+        \toprule
+        \textbf{Method} & \textbf{Training Time (s)} & PPP & \textbf{Inference Time (s)} \\
+        \midrule
+        SD-LoRA & 318.22 & 3182.17 & 7.11 \\
+        InfLoRA & 196.89 & 1968.89 & 4.23 \\
+        HAM & \textbf{170.61} & \textbf{1706.06} & \textbf{3.22} \\
+        \bottomrule
+    \end{tabular}}
+    \caption{Comparison of training and inference times between SD-LoRA and HAM on CIFAR-100. HAM is significantly more efficient in both phases.}
+    \label{tab:timing_comparison}
+\end{wraptable}
+%\end{table}
+}
+
+\newcommand\AblGroupingTable{
+%\renewcommand{\arraystretch}{0.8} % Make rows taller
+\centering
+\scalebox{0.85}{
+\begin{tabular}{ccc}
+\toprule
+\textbf{\# Groups } & \textbf{\# Tasks} & \textbf{AA (\%)} \\
+\midrule
+$2$ & 10 & \textbf{84.87 \tiny$\pm$ 0.11} \\
+$5$ & 10 & 83.25 \tiny$\pm$ 0.21 \\
+\midrule
+$2$ & 20 & \textbf{79.77 \tiny$\pm$ 0.12}\\
+$4$ & 20 & 78.81 \tiny$\pm$ 0.01 \\
+%\midrule
+%$G=10$ & 50 & 68.65 $\pm$ 0.06 \\
+\bottomrule
+\end{tabular}}
+\caption{\footnotesize Impact of grouping on CIFAR-100.} %AA is reported as mean $\pm$ standard deviation over 3 runs.}
+\label{tab:impact_grouping_performance}
+}
+
+\newcommand\AblMergingTable{
+%\renewcommand{\arraystretch}{0.9}
+\scalebox{0.90}{
+\begin{tabular}{lLLc}
+\toprule
+\textbf{Merging} & Rank & Tasks & \textbf{AA (\%)} \\
+\midrule
+Linear & 16 & 10 & \textbf{86.44 \tiny$\pm$ 0.30} \\
+TIES   & 16 & 10 & 85.66 \tiny$\pm$ 0.13 \\
+DARE   & 16 & 10 & 83.43 \tiny$\pm$ 0.07 \\
+%\multicolumn{4}{c}{\rule{0pt}{2.3 em}} \\ % Add extra vertical padding
+\bottomrule
+\end{tabular}}
+\caption{\small Impact of different algorithms in HAM final merging.} %Here, we employed $r = 16$ and a 10-task learning scenario.}
+\label{tab:merging_algorithms}
+}
+
+\newcommand\AblPruningTable{
+\centering
+\scalebox{0.90}{
+\begin{tabular}{ccc}
+\toprule
+$\boldsymbol{k}$ & \textbf{AA (\%)} & \textbf{FM (\%)} \\
+\midrule
+$10\%$ & 82.02& 6.86\\
+$20\%$& 83.58& 5.46\\
+$40\%$& 84.87& 4.97\\
+$60\%$& \textbf{85.12} & \textbf{4.81}\\
+$80\%$& 85.06& 4.83\\
+\bottomrule
+\end{tabular}}
+\caption{Impact of pruning ratio on CIFAR-100. $k$ indicates the percentage of retained weights.}
+\label{tab:ablation_pruning}
+}
+
+\newcommand\SimOrthTable{
+\begin{table}[h]
+\vspace{-3mm}
+\centering
+\scalebox{0.80}{
+\begin{tabular}{lcccc}
+\toprule
+% \textbf{Dataset} & \textbf{Tasks} & \textbf{Similarity (\%)} & \textbf{Orthogonal (\%)} & \textbf{Advantage (\%)} \\
+\textbf{Dataset} & \textbf{\# Tasks} & \textbf{Similarity (AA)} & \textbf{Orthogonal (AA)} & \textbf{Advantage}\\
+\midrule
+CIFAR-100 & 20 & 82.45 \% & 81.47 \% & +0.98 \% \\
+CIFAR-100 & 50 & \textbf{68.50 \%} & 64.86 \% & \textbf{+3.64 \%} \\
+\midrule
+CUB-200 & 20 & 66.19 \% & 64.49 \% & +1.69 \% \\
+CUB-200 & 50 & \textbf{55.25 \%} & 50.16 \% & \textbf{+5.08 \%} \\
+\bottomrule
+% \midrule
+% \multicolumn{2}{l}{\textit{Average (20 tasks)}} & \textit{74.32} & \textit{72.98} & \textit{+1.34} \\
+% \multicolumn{2}{l}{\textit{Average (50 tasks)}} & \textit{61.88} & \textit{57.51} & \textit{+4.36} \\
+% \bottomrule
+\end{tabular}}
+\caption{Performance comparison of similarity-based vs. orthogonality-based grouping across datasets and task counts. Similarity-based grouping consistently outperforms orthogonal grouping, with larger gains as the number of tasks increases.}
+\label{tab:similarity_orthogonal}
+\vspace{-5mm}
+\end{table}}
+
+\newcommand\AblGroupingMergingPruning{
+\begin{table}[h]
+\vspace{-3mm}
+\centering
+\begin{minipage}{0.32\textwidth}
+    \centering
+    \makebox[\textwidth][c]{
+    \scalebox{0.85}{
+    \begin{tabular}{ccc}
+    \toprule
+    \textbf{\# Groups } & \textbf{\# Tasks} & \textbf{AA (\%)} \\
+    \midrule
+    $2$ & 10 & \textbf{86.44 \tiny $\pm$ 0.30} \\
+    $5$ & 10 & 83.25 \tiny $\pm$ 0.21 \\
+    \midrule
+    $2$ & 20 & \textbf{82.45  \tiny $\pm$ 0.45} \\
+    $4$ & 20 & 78.81 \tiny $\pm$ 0.01 \\
+    %\midrule
+    %$G=10$ & 50 & 68.65 $\pm$ 0.06 \\
+    \bottomrule
+    \end{tabular}}}
+    \caption{\small Impact of the number of groups on CIFAR-100.}% Average accuracy is reported as mean $\pm$ standard deviation over 3 runs.}
+    \label{tab:impact_grouping_performance}
+\end{minipage}
+\hfill
+\begin{minipage}{0.27\textwidth}
+    \centering
+    \makebox[\textwidth][c]{
+    \scalebox{0.85}{
+    \begin{tabular}{lLLc}
+    \toprule
+    \textbf{Merging} & Rank & Tasks & \textbf{AA (\%)} \\
+    \midrule
+    Linear & 16 & 10 & \textbf{86.44 \tiny $\pm$ 0.30} \\
+    TIES   & 16 & 10 & 85.66 \tiny $\pm$ 0.13 \\
+    DARE   & 16 & 10 & 83.43 \tiny $\pm$ 0.07 \\
+    %\multicolumn{4}{c}{\rule{0pt}{2.3 em}} \\ % Add extra vertical padding
+    \bottomrule
+    \end{tabular}}}
+    \caption{\small Impact of different algorithms in HAM final merging.} %Here, we employed $r = 16$ and a 10-task learning scenario.}
+    \label{tab:merging_algorithms}
+\end{minipage}
+\hfill
+\begin{minipage}{0.35\textwidth}
+    \centering
+    % \makebox[\textwidth][c]{
+    % \scalebox{0.85}{
+    % \begin{tabular}{ccc}
+    % \toprule
+    % $\boldsymbol{k}$ & \textbf{AA (\%)} & \textbf{FM (\%)} \\
+    % \midrule
+    % $10\%$ & 82.02& 6.86\\
+    % $20\%$& 83.58& 5.46\\
+    % $40\%$& 84.87& 4.97\\
+    % $60\%$& \textbf{85.12} & \textbf{4.81} \\
+    % $80\%$& 85.06& 4.83\\
+    % \bottomrule
+    % \end{tabular}}}
+    % \caption{Impact of pruning ratio on CIFAR-100. $k$ indicates the percentage of retained weights.}
+    % \label{tab:ablation_pruning}
+    \makebox[\textwidth][c]{
+    \scalebox{0.85}{
+    \begin{tabular}{cLccLLc}
+    \toprule
+    $\boldsymbol{k}$ & \textbf{Params} & \textbf{Params} & \textbf{Reduction} & \textbf{Individual} & \textbf{Group} & \textbf{AA} \\
+    \textbf{} & \textbf{(Original)} & \textbf{(Pruned)} & \textbf{Factor} & \textbf{Acc. (\%)} & \textbf{Acc. (\%)} & \textbf{(\%)} \\
+    \midrule
+    0.9 & 5.90M & 5.31M & 1.11$\times$ & 84.13 & 83.62 & 83.12 \\
+    0.8 & 5.90M & 4.72M & 1.25$\times$ & 84.13 & \textbf{87.00} & 85.82 \\
+    \textbf{0.6} & \textbf{5.90M} & \textbf{3.54M} & \textbf{1.67$\times$} & \textbf{84.13} & \textbf{86.87} & \textbf{85.83} \\
+    0.4 & 5.90M & 2.36M & 2.50$\times$ & 84.13 & \textbf{86.52} & 85.64 \\
+    0.2 & 5.90M & 1.18M & 5.00$\times$ & 84.13 & 85.11 & 84.41 \\
+    0.1 & 5.90M & 0.59M & 10.00$\times$ & 84.13 & 83.62 & 83.12 \\
+    \bottomrule
+    \end{tabular}}} 
+    \caption{Impact of pruning ratio on CIFAR-100.
+    %$k$ indicates the percentage of retained weights.}
+    }
+    \label{tab:ablation_pruning}
+\end{minipage}
+\vspace{-4mm}
+\end{table}
+}
+
+\newcommand\AblPruningII{
+\begin{table}[h]
+\centering
+\caption{Group adapter performance vs. individual adapters. Bold indicates statistically significant improvements.}
+\label{tab:group_performance}
+\begin{tabular}{cLccLLc}
+\toprule
+$\boldsymbol{k}$ & \textbf{Params} & \textbf{Params} & \textbf{Reduction} & \textbf{Individual} & \textbf{Group} & \textbf{AA} \\
+\textbf{} & \textbf{(Original)} & \textbf{(Pruned)} & \textbf{Factor} & \textbf{Acc. (\%)} & \textbf{Acc. (\%)} & \textbf{(\%)} \\
+\midrule
+0.9 & 5.90M & 5.31M & 1.11$\times$ & 84.13 & 83.62 & 83.12 \\
+0.8 & 5.90M & 4.72M & 1.25$\times$ & 84.13 & \textbf{87.00} & 85.82 \\
+\textbf{0.6} & \textbf{5.90M} & \textbf{3.54M} & \textbf{1.67$\times$} & \textbf{84.13} & \textbf{86.87} & \textbf{85.83} \\
+0.4 & 5.90M & 2.36M & 2.50$\times$ & 84.13 & \textbf{86.52} & 85.64 \\
+0.2 & 5.90M & 1.18M & 5.00$\times$ & 84.13 & 85.11 & 84.41 \\
+0.1 & 5.90M & 0.59M & 10.00$\times$ & 84.13 & 83.62 & 83.12 \\
+\bottomrule
+\end{tabular}
+\end{table}
+}
+
+\newcommand\AblGroupAda{
+\begin{table}
+\centering
+\scalebox{0.85}{
+\begin{tabular}{lcccccc}
+\toprule
+\textbf{Group} & \textbf{Task ID} & \textbf{Individual (\%)} & \textbf{Group (\%)} & \textbf{Improvement (\%)} \\
+\midrule
+\multirow{5}{*}{Group 0} 
+& Task 3 & 84.40 & 87.80 & \textbf{+3.40} \\
+& Task 6 & 86.70 & 89.60 & +2.90 \\
+& Task 8 & 81.50 & 85.20 & \textbf{+3.70} \\
+& Task 1 & 84.30 & 85.20 & +0.90 \\
+& Task 7 & 83.60 & 86.30 & +2.70 \\
+%\cmidrule{2-5}
+%& \textit{Average} & \textit{84.10} & \textit{86.82} & \textit{+2.72} \\
+\midrule
+\multirow{5}{*}{Group 1}
+& Task 2 & 80.90 & 83.60 & +2.70 \\
+& Task 4 & 78.70 & 83.50 & \textbf{+4.80} \\
+& Task 5 & 87.00 & 90.60 & +3.60 \\
+& Task 9 & 90.00 & 92.60 & +2.60 \\
+& Task 0 & 84.20 & 84.30 & +0.10 \\
+%\cmidrule{2-5}
+%& \textit{Average} & \textit{84.16} & \textit{86.92} & \textit{+2.76} \\
+\midrule
+\textbf{Average} & & \textbf{84.13} & \textbf{86.87} & \textbf{+2.74} \\
+\bottomrule
+\end{tabular}}
+\caption{Per-task accuracy improvement with group adapters at $k=0.6$ (40\% sparsity).}
+\label{tab:task_improvements}
+\vspace{-6mm}
+\end{table}}

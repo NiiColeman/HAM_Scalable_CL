@@ -1,0 +1,23 @@
+\vspace{-1mm}
+\paragraph{Impact of the Number of Groups}
+Table \ref{tab:impact_grouping_performance} reveals that using fewer groups generally improves performance,
+%—reducing from G=5 to G=2 with 10 tasks increases accuracy by 1.62\%
+while a similar reduction with 20 tasks yields a 0.96\% improvement. This suggests that larger groups may facilitate better knowledge sharing across related tasks, though HAM remains robust across different grouping configurations with relatively modest performance variations.
+
+\vspace{-1mm}
+\paragraph{Impact of the Merging Algorithm}
+A crucial step in HAM is the final merging stage, where group adapters are consolidated into a single one.
+To evaluate its impact, we compared several merging algorithms on a 10-task scenario with rank 16 LoRA adapters (Table \ref{tab:merging_algorithms}).
+Linear merging achieved the best accuracy, slightly outperforming TIES and clearly surpassing DARE.
+Notably, the simpler linear strategy outperformed more sophisticated methods, likely due to better preservation of task-specific knowledge within HAM's hierarchical structure. 
+
+\vspace{-1mm}
+\paragraph{Impact of Pruning}
+Table \ref{tab:ablation_pruning} shows HAM's performance when varying the percentage of retained weights ($k$).
+%under different pruning ratios, \textit{i.e.} the percentage of retained weights ($k$).
+AA improves as $k$ increases from 10\% to 60\%, after which gains plateau and performance slightly declines at $k=80\%$.
+The most substantial improvements occur between 10\% and 40\%, suggesting that strong pruning effectively balances information retention and noise reduction.
+Indeed, extremely low retention ($k=10\text{-}20\%$) causes information loss, while higher levels ($k>60\%$) reintroduce noise. %, potentially harming knowledge retention.
+Overall, these results confirm HAM's design choice of employing strong pruning to optimize both performance and parameter efficiency.
+
+\AblGroupingMergingPruning
