@@ -1,0 +1,3026 @@
+diff --git a/src/run_uie_lora.py b/src/run_uie_lora.py
+index 60c298a..3814b1f 100644
+--- a/src/run_uie_lora.py
++++ b/src/run_uie_lora.py
+@@ -29,6 +29,7 @@ from typing import Optional
+ import datasets
+ import nltk  # Here to have a nice missing dependency error message early on
+ import numpy as np
++import torch
+ from datasets import load_dataset
+ 
+ import transformers
+@@ -239,6 +240,18 @@ class UIETrainingArguments(Seq2SeqTrainingArguments):
+     do_demo: bool = field(default=False, metadata={"help": "Whether to run the model as a demo in the terminal."})
+     lamda_1: float = field(default = 0.5)
+     lamda_2: float = field(default = 0)
++    # HAM (Hierarchical Adapters Merging), the `ham` package. model_name_or_path stays the base
++    # model; the groups learned so far come from ham_prev_dir (the previous task's output_dir).
++    ham: bool = field(default=False)
++    ham_prev_dir: Optional[str] = field(default=None)
++    ham_task_id: int = field(default=0)
++    ham_num_tasks: int = field(default=1)
++    ham_groups: int = field(default=2)
++    ham_top_k: float = field(default=0.6)
++    ham_tau: float = field(default=0.03)
++    ham_grouping: str = field(default="balanced")
++    ham_density: float = field(default=0.5)
++    ham_merges: str = field(default="ties,linear,dare_ties")
+ 
+ 
+ def main():
+@@ -254,6 +267,12 @@ def main():
+     else:
+         model_args, data_args, training_args = parser.parse_args_into_dataclasses()
+ 
++    # Optional per-process GPU memory cap for shared GPUs (same for every method).
++    if os.environ.get("GPU_MEM_CAP_GB") and torch.cuda.is_available():
++        _index = torch.cuda.current_device()
++        _total = torch.cuda.get_device_properties(_index).total_memory
++        torch.cuda.set_per_process_memory_fraction(min(1.0, float(os.environ["GPU_MEM_CAP_GB"]) * 1024**3 / _total), _index)
++
+     # Setup logging
+     logging.basicConfig(
+         format="%(asctime)s - %(levelname)s - %(name)s - %(message)s",
+@@ -365,7 +384,32 @@ def main():
+     else: 
+         model_class = AutoModelForSeq2SeqLM
+ 
+-    if 'adapter' in model_args.model_name_or_path: # add lora-adapter to the original model
++    if training_args.ham:
++        from ham.core import HAMCore
++        from ham.models import lm as ham_lm
++        model = model_class.from_pretrained(
++            model_args.model_name_or_path,
++            config=config,
++            cache_dir=model_args.cache_dir,
++            revision=model_args.model_revision,
++        )
++        # Same LoRA placement and size as O-LoRA's T5 adapters: q and v, r=lora_dim, alpha 32, dropout 0.1.
++        ham_layer_config = dict(target_modules=["q", "v"], r=model_args.lora_dim, lora_alpha=32, dropout=0.1,
++                                max_groups=training_args.ham_groups)
++        ham_layer_dict, ham_controller = ham_lm.inject(model, **ham_layer_config)
++        if training_args.ham_prev_dir:
++            ham_core = HAMCore.from_state_dict(torch.load(os.path.join(training_args.ham_prev_dir, "ham_core.pt")),
++                                               log=logger.info)
++        else:
++            ham_core = HAMCore(num_tasks=training_args.ham_num_tasks, max_groups=training_args.ham_groups,
++                               top_k_ratio=training_args.ham_top_k, similarity_threshold=training_args.ham_tau,
++                               grouping=training_args.ham_grouping, merge_density=training_args.ham_density,
++                               log=logger.info)
++        ham_lm.install_groups(ham_layer_dict, ham_controller,
++                              [ham_core.group_tensors(i) for i in range(len(ham_core.groups))],
++                              ham_core.group_alphas())
++        ham_lm.set_mode(ham_layer_dict, use_task=True)
++    elif 'adapter' in model_args.model_name_or_path: # add lora-adapter to the original model
+         model = model_class.from_pretrained(config.base_model_name_or_path)
+         model = PeftModel.from_pretrained(model, model_args.model_name_or_path)
+     elif 'llama' in model_args.model_name_or_path.lower():
+@@ -414,6 +458,9 @@ def main():
+         # this module should always be frozen because we change the vocabulary
+         elif name.find("shared") != -1:
+             param.requires_grad = False
++    if training_args.ham:
++        for param in ham_lm.trainable_parameters(ham_layer_dict, ham_controller):
++            param.requires_grad = True
+ 
+     if (
+             hasattr(model.config, "max_position_embeddings")
+@@ -526,9 +573,37 @@ def main():
+             checkpoint = last_checkpoint
+         train_result = trainer.train(resume_from_checkpoint=checkpoint)
+ 
+-        peft_model_id = training_args.output_dir + "/adapter"
+-        trainer.model.save_pretrained(peft_model_id)  
+-        tokenizer.save_pretrained(peft_model_id)
++        if training_args.ham:
++            # Prune and group the new adapter (HAM Sec. 3.2), then predict with the groups (Eq. 2
++            # without a current adapter), which is the model HAM evaluates after each task.
++            # In DeepSpeed's bf16 mode the model holds bf16 copies of the trained parameters (steps of
++            # ~0.008 near 1); read the fp32 master copies kept by DeepSpeed's optimizer instead.
++            from deepspeed.utils import safe_get_full_fp32_param
++
++            def master(param):
++                value = safe_get_full_fp32_param(param) if trainer.deepspeed else None
++                return (value if value is not None else param.detach()).float()
++
++            n_groups = len(ham_core.groups)
++            ham_core.set_group_alphas(master(ham_controller.alpha_groups)[:n_groups].tolist())
++            task_tensors = {name: (master(layer.lora_A), master(layer.lora_B) * layer.scaling)
++                            for name, layer in ham_layer_dict.items()}
++            alpha_t = float(master(ham_controller.alpha_task).item())
++            logger.info(f"HAM: alpha_t={alpha_t:.6f} (model copy {ham_controller.alpha_task.item():.6f}), "
++                        f"group alphas {[round(a, 6) for a in ham_core.group_alphas()]}")
++            ham_core.add_task(training_args.ham_task_id, task_tensors, alpha_t)
++            ham_lm.install_groups(ham_layer_dict, ham_controller,
++                                  [ham_core.group_tensors(i) for i in range(len(ham_core.groups))],
++                                  ham_core.group_alphas())
++            ham_lm.set_mode(ham_layer_dict, use_task=False)
++            if training_args.process_index == 0:
++                torch.save(ham_core.state_dict(), os.path.join(training_args.output_dir, "ham_core.pt"))
++                with open(os.path.join(training_args.output_dir, "ham_groups.json"), "w") as f:
++                    json.dump({"task_id": training_args.ham_task_id, "groups": ham_core.groups}, f, indent=2)
++        else:
++            peft_model_id = training_args.output_dir + "/adapter"
++            trainer.model.save_pretrained(peft_model_id)  
++            tokenizer.save_pretrained(peft_model_id)
+ 
+         metrics = train_result.metrics
+         max_train_samples = (
+@@ -580,6 +655,23 @@ def main():
+         trainer.save_metrics("predict", metrics)
+         all_metrics.update(metrics)
+ 
++        if training_args.ham and training_args.ham_task_id == training_args.ham_num_tasks - 1:
++            # Final merges of the groups (HAM Sec. 3.3), each scored on every task.
++            for merge_type in [m for m in training_args.ham_merges.split(",") if m]:
++                torch.manual_seed(training_args.seed)   # DARE's random masks
++                merged = ham_core.merge(merge_type, layer_order=list(ham_layer_dict))
++                ham_lm.install_groups(ham_layer_dict, ham_controller, [merged], [1.0])
++                merge_results = trainer.predict(
++                    predict_dataset,
++                    metric_key_prefix=f"predict_{merge_type}",
++                    max_new_tokens=max_new_tokens,
++                    num_beams=num_beams,
++                    repetition_penalty=repetition_penalty,
++                    pad_token_id=tokenizer.pad_token_id
++                )
++                trainer.log_metrics(f"predict_{merge_type}", merge_results.metrics)
++                trainer.save_metrics(f"predict_{merge_type}", merge_results.metrics)
++
+     return results
+ 
+ 
+diff --git a/src/uie_trainer_lora.py b/src/uie_trainer_lora.py
+index 31e336d..03851da 100644
+--- a/src/uie_trainer_lora.py
++++ b/src/uie_trainer_lora.py
+@@ -88,7 +88,7 @@ class UIETrainer(Seq2SeqTrainer):
+             loss = loss / self.args.gradient_accumulation_steps
+ 
+         ########################### Regularization ##########################
+-        orthogonal_loss = 0.
++        orthogonal_loss = torch.zeros((), device=loss.device)  # tensors, so .item() works when nothing matches (HAM)
+         for name, param in self.model.named_parameters():
+             if "lora_A" in name:
+                 for name_, param_ in self.model.named_parameters():
+@@ -97,7 +97,7 @@ class UIETrainer(Seq2SeqTrainer):
+                         break # target modules have been matched
+ 
+         # l2-normalization for loranew_A/B
+-        l2_loss = 0.
++        l2_loss = torch.zeros((), device=loss.device)
+         for name, param in self.model.named_parameters():
+             if "loranew_" in name:
+                 l2_loss += torch.norm(param, p=2)
+diff --git a/configs/ds_configs/stage2_torch_adam.config b/configs/ds_configs/stage2_torch_adam.config
+new file mode 100644
+index 0000000..c71dd9d
+--- /dev/null
++++ b/configs/ds_configs/stage2_torch_adam.config
+@@ -0,0 +1,45 @@
++{
++    "bfloat16": {
++        "enabled": "auto"
++    },
++    "fp16": {
++        "enabled": "auto",
++        "loss_scale": 0,
++        "loss_scale_window": 1000,
++        "initial_scale_power": 16,
++        "hysteresis": 2,
++        "min_loss_scale": 1
++    },
++    "optimizer": {
++        "type": "AdamW",
++        "params": {
++            "lr": "auto",
++            "betas": "auto",
++            "eps": "auto",
++            "weight_decay": "auto",
++            "torch_adam": true
++        }
++    },
++    "scheduler": {
++        "type": "WarmupLR",
++        "params": {
++            "warmup_min_lr": "auto",
++            "warmup_max_lr": "auto",
++            "warmup_num_steps": "auto"
++        }
++    },
++    "zero_optimization": {
++        "stage": 2,
++        "allgather_partitions": true,
++        "allgather_bucket_size": 50000000.0,
++        "overlap_comm": false,
++        "reduce_scatter": true,
++        "reduce_bucket_size": 50000000.0,
++        "contiguous_gradients": true
++    },
++    "gradient_accumulation_steps": "auto",
++    "gradient_clipping": "auto",
++    "train_batch_size": "auto",
++    "train_micro_batch_size_per_gpu": "auto",
++    "steps_per_print": 100000.0
++}
+diff --git a/configs/long_order4_configs/BoolQA/dev_tasks.json b/configs/long_order4_configs/BoolQA/dev_tasks.json
+new file mode 100644
+index 0000000..fe1b0da
+--- /dev/null
++++ b/configs/long_order4_configs/BoolQA/dev_tasks.json
+@@ -0,0 +1,10 @@
++{
++    "SC": [],
++    "TC": [],
++    "NLI": [],
++    "QQP": [],
++    "WiC": [],
++    "MultiRC": [],
++    "COPA": [],
++    "BoolQA": []
++}
+\ No newline at end of file
+diff --git a/configs/long_order4_configs/BoolQA/test_tasks.json b/configs/long_order4_configs/BoolQA/test_tasks.json
+new file mode 100644
+index 0000000..a1a8754
+--- /dev/null
++++ b/configs/long_order4_configs/BoolQA/test_tasks.json
+@@ -0,0 +1,39 @@
++{
++    "SC": [],
++    "TC": [],
++    "NLI": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "MNLI"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "CB"
++        }
++    ],
++    "QQP": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "QQP"
++        }
++    ],
++    "WiC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "WiC"
++        }
++    ],
++    "MultiRC": [],
++    "COPA": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "COPA"
++        }
++    ],
++    "BoolQA": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "BoolQA"
++        }
++    ]
++}
+\ No newline at end of file
+diff --git a/configs/long_order4_configs/BoolQA/train_tasks.json b/configs/long_order4_configs/BoolQA/train_tasks.json
+new file mode 100644
+index 0000000..98ebea4
+--- /dev/null
++++ b/configs/long_order4_configs/BoolQA/train_tasks.json
+@@ -0,0 +1,15 @@
++{
++    "SC": [],
++    "TC": [],
++    "NLI": [],
++    "QQP": [],
++    "WiC": [],
++    "MultiRC": [],
++    "COPA": [],
++    "BoolQA": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "BoolQA"
++        }
++    ]
++}
+\ No newline at end of file
+diff --git a/configs/long_order4_configs/CB/dev_tasks.json b/configs/long_order4_configs/CB/dev_tasks.json
+new file mode 100644
+index 0000000..fe1b0da
+--- /dev/null
++++ b/configs/long_order4_configs/CB/dev_tasks.json
+@@ -0,0 +1,10 @@
++{
++    "SC": [],
++    "TC": [],
++    "NLI": [],
++    "QQP": [],
++    "WiC": [],
++    "MultiRC": [],
++    "COPA": [],
++    "BoolQA": []
++}
+\ No newline at end of file
+diff --git a/configs/long_order4_configs/CB/test_tasks.json b/configs/long_order4_configs/CB/test_tasks.json
+new file mode 100644
+index 0000000..52ab1a1
+--- /dev/null
++++ b/configs/long_order4_configs/CB/test_tasks.json
+@@ -0,0 +1,19 @@
++{
++    "SC": [],
++    "TC": [],
++    "NLI": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "MNLI"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "CB"
++        }
++    ],
++    "QQP": [],
++    "WiC": [],
++    "MultiRC": [],
++    "COPA": [],
++    "BoolQA": []
++}
+\ No newline at end of file
+diff --git a/configs/long_order4_configs/CB/train_tasks.json b/configs/long_order4_configs/CB/train_tasks.json
+new file mode 100644
+index 0000000..1c33c35
+--- /dev/null
++++ b/configs/long_order4_configs/CB/train_tasks.json
+@@ -0,0 +1,15 @@
++{
++    "SC": [],
++    "TC": [],
++    "NLI": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "CB"
++        }
++    ],
++    "QQP": [],
++    "WiC": [],
++    "MultiRC": [],
++    "COPA": [],
++    "BoolQA": []
++}
+\ No newline at end of file
+diff --git a/configs/long_order4_configs/COPA/dev_tasks.json b/configs/long_order4_configs/COPA/dev_tasks.json
+new file mode 100644
+index 0000000..fe1b0da
+--- /dev/null
++++ b/configs/long_order4_configs/COPA/dev_tasks.json
+@@ -0,0 +1,10 @@
++{
++    "SC": [],
++    "TC": [],
++    "NLI": [],
++    "QQP": [],
++    "WiC": [],
++    "MultiRC": [],
++    "COPA": [],
++    "BoolQA": []
++}
+\ No newline at end of file
+diff --git a/configs/long_order4_configs/COPA/test_tasks.json b/configs/long_order4_configs/COPA/test_tasks.json
+new file mode 100644
+index 0000000..78aa9ea
+--- /dev/null
++++ b/configs/long_order4_configs/COPA/test_tasks.json
+@@ -0,0 +1,29 @@
++{
++    "SC": [],
++    "TC": [],
++    "NLI": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "MNLI"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "CB"
++        }
++    ],
++    "QQP": [],
++    "WiC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "WiC"
++        }
++    ],
++    "MultiRC": [],
++    "COPA": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "COPA"
++        }
++    ],
++    "BoolQA": []
++}
+\ No newline at end of file
+diff --git a/configs/long_order4_configs/COPA/train_tasks.json b/configs/long_order4_configs/COPA/train_tasks.json
+new file mode 100644
+index 0000000..9b95523
+--- /dev/null
++++ b/configs/long_order4_configs/COPA/train_tasks.json
+@@ -0,0 +1,15 @@
++{
++    "SC": [],
++    "TC": [],
++    "NLI": [],
++    "QQP": [],
++    "WiC": [],
++    "MultiRC": [],
++    "COPA": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "COPA"
++        }
++    ],
++    "BoolQA": []
++}
+\ No newline at end of file
+diff --git a/configs/long_order4_configs/IMDB/dev_tasks.json b/configs/long_order4_configs/IMDB/dev_tasks.json
+new file mode 100644
+index 0000000..fe1b0da
+--- /dev/null
++++ b/configs/long_order4_configs/IMDB/dev_tasks.json
+@@ -0,0 +1,10 @@
++{
++    "SC": [],
++    "TC": [],
++    "NLI": [],
++    "QQP": [],
++    "WiC": [],
++    "MultiRC": [],
++    "COPA": [],
++    "BoolQA": []
++}
+\ No newline at end of file
+diff --git a/configs/long_order4_configs/IMDB/test_tasks.json b/configs/long_order4_configs/IMDB/test_tasks.json
+new file mode 100644
+index 0000000..021490d
+--- /dev/null
++++ b/configs/long_order4_configs/IMDB/test_tasks.json
+@@ -0,0 +1,48 @@
++{
++    "SC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "IMDB"
++        }
++    ],
++    "TC": [],
++    "NLI": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "MNLI"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "CB"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "RTE"
++        }
++    ],
++    "QQP": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "QQP"
++        }
++    ],
++    "WiC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "WiC"
++        }
++    ],
++    "MultiRC": [],
++    "COPA": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "COPA"
++        }
++    ],
++    "BoolQA": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "BoolQA"
++        }
++    ]
++}
+\ No newline at end of file
+diff --git a/configs/long_order4_configs/IMDB/train_tasks.json b/configs/long_order4_configs/IMDB/train_tasks.json
+new file mode 100644
+index 0000000..9c30e1d
+--- /dev/null
++++ b/configs/long_order4_configs/IMDB/train_tasks.json
+@@ -0,0 +1,15 @@
++{
++    "SC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "IMDB"
++        }
++    ],
++    "TC": [],
++    "NLI": [],
++    "QQP": [],
++    "WiC": [],
++    "MultiRC": [],
++    "COPA": [],
++    "BoolQA": []
++}
+\ No newline at end of file
+diff --git a/configs/long_order4_configs/MNLI/dev_tasks.json b/configs/long_order4_configs/MNLI/dev_tasks.json
+new file mode 100644
+index 0000000..fe1b0da
+--- /dev/null
++++ b/configs/long_order4_configs/MNLI/dev_tasks.json
+@@ -0,0 +1,10 @@
++{
++    "SC": [],
++    "TC": [],
++    "NLI": [],
++    "QQP": [],
++    "WiC": [],
++    "MultiRC": [],
++    "COPA": [],
++    "BoolQA": []
++}
+\ No newline at end of file
+diff --git a/configs/long_order4_configs/MNLI/test_tasks.json b/configs/long_order4_configs/MNLI/test_tasks.json
+new file mode 100644
+index 0000000..1f78bd7
+--- /dev/null
++++ b/configs/long_order4_configs/MNLI/test_tasks.json
+@@ -0,0 +1,15 @@
++{
++    "SC": [],
++    "TC": [],
++    "NLI": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "MNLI"
++        }
++    ],
++    "QQP": [],
++    "WiC": [],
++    "MultiRC": [],
++    "COPA": [],
++    "BoolQA": []
++}
+\ No newline at end of file
+diff --git a/configs/long_order4_configs/MNLI/train_tasks.json b/configs/long_order4_configs/MNLI/train_tasks.json
+new file mode 100644
+index 0000000..1f78bd7
+--- /dev/null
++++ b/configs/long_order4_configs/MNLI/train_tasks.json
+@@ -0,0 +1,15 @@
++{
++    "SC": [],
++    "TC": [],
++    "NLI": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "MNLI"
++        }
++    ],
++    "QQP": [],
++    "WiC": [],
++    "MultiRC": [],
++    "COPA": [],
++    "BoolQA": []
++}
+\ No newline at end of file
+diff --git a/configs/long_order4_configs/MultiRC/dev_tasks.json b/configs/long_order4_configs/MultiRC/dev_tasks.json
+new file mode 100644
+index 0000000..fe1b0da
+--- /dev/null
++++ b/configs/long_order4_configs/MultiRC/dev_tasks.json
+@@ -0,0 +1,10 @@
++{
++    "SC": [],
++    "TC": [],
++    "NLI": [],
++    "QQP": [],
++    "WiC": [],
++    "MultiRC": [],
++    "COPA": [],
++    "BoolQA": []
++}
+\ No newline at end of file
+diff --git a/configs/long_order4_configs/MultiRC/test_tasks.json b/configs/long_order4_configs/MultiRC/test_tasks.json
+new file mode 100644
+index 0000000..37ef618
+--- /dev/null
++++ b/configs/long_order4_configs/MultiRC/test_tasks.json
+@@ -0,0 +1,74 @@
++{
++    "SC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "IMDB"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "yelp"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "amazon"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "SST-2"
++        }
++    ],
++    "TC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "dbpedia"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "agnews"
++        }
++    ],
++    "NLI": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "MNLI"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "CB"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "RTE"
++        }
++    ],
++    "QQP": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "QQP"
++        }
++    ],
++    "WiC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "WiC"
++        }
++    ],
++    "MultiRC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "MultiRC"
++        }
++    ],
++    "COPA": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "COPA"
++        }
++    ],
++    "BoolQA": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "BoolQA"
++        }
++    ]
++}
+\ No newline at end of file
+diff --git a/configs/long_order4_configs/MultiRC/train_tasks.json b/configs/long_order4_configs/MultiRC/train_tasks.json
+new file mode 100644
+index 0000000..663b8ed
+--- /dev/null
++++ b/configs/long_order4_configs/MultiRC/train_tasks.json
+@@ -0,0 +1,15 @@
++{
++    "SC": [],
++    "TC": [],
++    "NLI": [],
++    "QQP": [],
++    "WiC": [],
++    "MultiRC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "MultiRC"
++        }
++    ],
++    "COPA": [],
++    "BoolQA": []
++}
+\ No newline at end of file
+diff --git a/configs/long_order4_configs/QQP/dev_tasks.json b/configs/long_order4_configs/QQP/dev_tasks.json
+new file mode 100644
+index 0000000..fe1b0da
+--- /dev/null
++++ b/configs/long_order4_configs/QQP/dev_tasks.json
+@@ -0,0 +1,10 @@
++{
++    "SC": [],
++    "TC": [],
++    "NLI": [],
++    "QQP": [],
++    "WiC": [],
++    "MultiRC": [],
++    "COPA": [],
++    "BoolQA": []
++}
+\ No newline at end of file
+diff --git a/configs/long_order4_configs/QQP/test_tasks.json b/configs/long_order4_configs/QQP/test_tasks.json
+new file mode 100644
+index 0000000..4d49a72
+--- /dev/null
++++ b/configs/long_order4_configs/QQP/test_tasks.json
+@@ -0,0 +1,34 @@
++{
++    "SC": [],
++    "TC": [],
++    "NLI": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "MNLI"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "CB"
++        }
++    ],
++    "QQP": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "QQP"
++        }
++    ],
++    "WiC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "WiC"
++        }
++    ],
++    "MultiRC": [],
++    "COPA": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "COPA"
++        }
++    ],
++    "BoolQA": []
++}
+\ No newline at end of file
+diff --git a/configs/long_order4_configs/QQP/train_tasks.json b/configs/long_order4_configs/QQP/train_tasks.json
+new file mode 100644
+index 0000000..cf7210f
+--- /dev/null
++++ b/configs/long_order4_configs/QQP/train_tasks.json
+@@ -0,0 +1,15 @@
++{
++    "SC": [],
++    "TC": [],
++    "NLI": [],
++    "QQP": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "QQP"
++        }
++    ],
++    "WiC": [],
++    "MultiRC": [],
++    "COPA": [],
++    "BoolQA": []
++}
+\ No newline at end of file
+diff --git a/configs/long_order4_configs/RTE/dev_tasks.json b/configs/long_order4_configs/RTE/dev_tasks.json
+new file mode 100644
+index 0000000..fe1b0da
+--- /dev/null
++++ b/configs/long_order4_configs/RTE/dev_tasks.json
+@@ -0,0 +1,10 @@
++{
++    "SC": [],
++    "TC": [],
++    "NLI": [],
++    "QQP": [],
++    "WiC": [],
++    "MultiRC": [],
++    "COPA": [],
++    "BoolQA": []
++}
+\ No newline at end of file
+diff --git a/configs/long_order4_configs/RTE/test_tasks.json b/configs/long_order4_configs/RTE/test_tasks.json
+new file mode 100644
+index 0000000..d6f6e58
+--- /dev/null
++++ b/configs/long_order4_configs/RTE/test_tasks.json
+@@ -0,0 +1,43 @@
++{
++    "SC": [],
++    "TC": [],
++    "NLI": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "MNLI"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "CB"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "RTE"
++        }
++    ],
++    "QQP": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "QQP"
++        }
++    ],
++    "WiC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "WiC"
++        }
++    ],
++    "MultiRC": [],
++    "COPA": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "COPA"
++        }
++    ],
++    "BoolQA": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "BoolQA"
++        }
++    ]
++}
+\ No newline at end of file
+diff --git a/configs/long_order4_configs/RTE/train_tasks.json b/configs/long_order4_configs/RTE/train_tasks.json
+new file mode 100644
+index 0000000..9d37814
+--- /dev/null
++++ b/configs/long_order4_configs/RTE/train_tasks.json
+@@ -0,0 +1,15 @@
++{
++    "SC": [],
++    "TC": [],
++    "NLI": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "RTE"
++        }
++    ],
++    "QQP": [],
++    "WiC": [],
++    "MultiRC": [],
++    "COPA": [],
++    "BoolQA": []
++}
+\ No newline at end of file
+diff --git a/configs/long_order4_configs/SST-2/dev_tasks.json b/configs/long_order4_configs/SST-2/dev_tasks.json
+new file mode 100644
+index 0000000..fe1b0da
+--- /dev/null
++++ b/configs/long_order4_configs/SST-2/dev_tasks.json
+@@ -0,0 +1,10 @@
++{
++    "SC": [],
++    "TC": [],
++    "NLI": [],
++    "QQP": [],
++    "WiC": [],
++    "MultiRC": [],
++    "COPA": [],
++    "BoolQA": []
++}
+\ No newline at end of file
+diff --git a/configs/long_order4_configs/SST-2/test_tasks.json b/configs/long_order4_configs/SST-2/test_tasks.json
+new file mode 100644
+index 0000000..54031e5
+--- /dev/null
++++ b/configs/long_order4_configs/SST-2/test_tasks.json
+@@ -0,0 +1,60 @@
++{
++    "SC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "IMDB"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "yelp"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "amazon"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "SST-2"
++        }
++    ],
++    "TC": [],
++    "NLI": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "MNLI"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "CB"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "RTE"
++        }
++    ],
++    "QQP": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "QQP"
++        }
++    ],
++    "WiC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "WiC"
++        }
++    ],
++    "MultiRC": [],
++    "COPA": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "COPA"
++        }
++    ],
++    "BoolQA": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "BoolQA"
++        }
++    ]
++}
+\ No newline at end of file
+diff --git a/configs/long_order4_configs/SST-2/train_tasks.json b/configs/long_order4_configs/SST-2/train_tasks.json
+new file mode 100644
+index 0000000..7c088d6
+--- /dev/null
++++ b/configs/long_order4_configs/SST-2/train_tasks.json
+@@ -0,0 +1,15 @@
++{
++    "SC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "SST-2"
++        }
++    ],
++    "TC": [],
++    "NLI": [],
++    "QQP": [],
++    "WiC": [],
++    "MultiRC": [],
++    "COPA": [],
++    "BoolQA": []
++}
+\ No newline at end of file
+diff --git a/configs/long_order4_configs/WiC/dev_tasks.json b/configs/long_order4_configs/WiC/dev_tasks.json
+new file mode 100644
+index 0000000..fe1b0da
+--- /dev/null
++++ b/configs/long_order4_configs/WiC/dev_tasks.json
+@@ -0,0 +1,10 @@
++{
++    "SC": [],
++    "TC": [],
++    "NLI": [],
++    "QQP": [],
++    "WiC": [],
++    "MultiRC": [],
++    "COPA": [],
++    "BoolQA": []
++}
+\ No newline at end of file
+diff --git a/configs/long_order4_configs/WiC/test_tasks.json b/configs/long_order4_configs/WiC/test_tasks.json
+new file mode 100644
+index 0000000..e6fe32b
+--- /dev/null
++++ b/configs/long_order4_configs/WiC/test_tasks.json
+@@ -0,0 +1,24 @@
++{
++    "SC": [],
++    "TC": [],
++    "NLI": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "MNLI"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "CB"
++        }
++    ],
++    "QQP": [],
++    "WiC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "WiC"
++        }
++    ],
++    "MultiRC": [],
++    "COPA": [],
++    "BoolQA": []
++}
+\ No newline at end of file
+diff --git a/configs/long_order4_configs/WiC/train_tasks.json b/configs/long_order4_configs/WiC/train_tasks.json
+new file mode 100644
+index 0000000..4e2fd40
+--- /dev/null
++++ b/configs/long_order4_configs/WiC/train_tasks.json
+@@ -0,0 +1,15 @@
++{
++    "SC": [],
++    "TC": [],
++    "NLI": [],
++    "QQP": [],
++    "WiC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "WiC"
++        }
++    ],
++    "MultiRC": [],
++    "COPA": [],
++    "BoolQA": []
++}
+\ No newline at end of file
+diff --git a/configs/long_order4_configs/agnews/dev_tasks.json b/configs/long_order4_configs/agnews/dev_tasks.json
+new file mode 100644
+index 0000000..fe1b0da
+--- /dev/null
++++ b/configs/long_order4_configs/agnews/dev_tasks.json
+@@ -0,0 +1,10 @@
++{
++    "SC": [],
++    "TC": [],
++    "NLI": [],
++    "QQP": [],
++    "WiC": [],
++    "MultiRC": [],
++    "COPA": [],
++    "BoolQA": []
++}
+\ No newline at end of file
+diff --git a/configs/long_order4_configs/agnews/test_tasks.json b/configs/long_order4_configs/agnews/test_tasks.json
+new file mode 100644
+index 0000000..567867a
+--- /dev/null
++++ b/configs/long_order4_configs/agnews/test_tasks.json
+@@ -0,0 +1,69 @@
++{
++    "SC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "IMDB"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "yelp"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "amazon"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "SST-2"
++        }
++    ],
++    "TC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "dbpedia"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "agnews"
++        }
++    ],
++    "NLI": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "MNLI"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "CB"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "RTE"
++        }
++    ],
++    "QQP": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "QQP"
++        }
++    ],
++    "WiC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "WiC"
++        }
++    ],
++    "MultiRC": [],
++    "COPA": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "COPA"
++        }
++    ],
++    "BoolQA": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "BoolQA"
++        }
++    ]
++}
+\ No newline at end of file
+diff --git a/configs/long_order4_configs/agnews/train_tasks.json b/configs/long_order4_configs/agnews/train_tasks.json
+new file mode 100644
+index 0000000..3cfe467
+--- /dev/null
++++ b/configs/long_order4_configs/agnews/train_tasks.json
+@@ -0,0 +1,15 @@
++{
++    "SC": [],
++    "TC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "agnews"
++        }
++    ],
++    "NLI": [],
++    "QQP": [],
++    "WiC": [],
++    "MultiRC": [],
++    "COPA": [],
++    "BoolQA": []
++}
+\ No newline at end of file
+diff --git a/configs/long_order4_configs/amazon/dev_tasks.json b/configs/long_order4_configs/amazon/dev_tasks.json
+new file mode 100644
+index 0000000..fe1b0da
+--- /dev/null
++++ b/configs/long_order4_configs/amazon/dev_tasks.json
+@@ -0,0 +1,10 @@
++{
++    "SC": [],
++    "TC": [],
++    "NLI": [],
++    "QQP": [],
++    "WiC": [],
++    "MultiRC": [],
++    "COPA": [],
++    "BoolQA": []
++}
+\ No newline at end of file
+diff --git a/configs/long_order4_configs/amazon/test_tasks.json b/configs/long_order4_configs/amazon/test_tasks.json
+new file mode 100644
+index 0000000..2f7e198
+--- /dev/null
++++ b/configs/long_order4_configs/amazon/test_tasks.json
+@@ -0,0 +1,56 @@
++{
++    "SC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "IMDB"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "yelp"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "amazon"
++        }
++    ],
++    "TC": [],
++    "NLI": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "MNLI"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "CB"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "RTE"
++        }
++    ],
++    "QQP": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "QQP"
++        }
++    ],
++    "WiC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "WiC"
++        }
++    ],
++    "MultiRC": [],
++    "COPA": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "COPA"
++        }
++    ],
++    "BoolQA": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "BoolQA"
++        }
++    ]
++}
+\ No newline at end of file
+diff --git a/configs/long_order4_configs/amazon/train_tasks.json b/configs/long_order4_configs/amazon/train_tasks.json
+new file mode 100644
+index 0000000..83153f9
+--- /dev/null
++++ b/configs/long_order4_configs/amazon/train_tasks.json
+@@ -0,0 +1,15 @@
++{
++    "SC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "amazon"
++        }
++    ],
++    "TC": [],
++    "NLI": [],
++    "QQP": [],
++    "WiC": [],
++    "MultiRC": [],
++    "COPA": [],
++    "BoolQA": []
++}
+\ No newline at end of file
+diff --git a/configs/long_order4_configs/dbpedia/dev_tasks.json b/configs/long_order4_configs/dbpedia/dev_tasks.json
+new file mode 100644
+index 0000000..fe1b0da
+--- /dev/null
++++ b/configs/long_order4_configs/dbpedia/dev_tasks.json
+@@ -0,0 +1,10 @@
++{
++    "SC": [],
++    "TC": [],
++    "NLI": [],
++    "QQP": [],
++    "WiC": [],
++    "MultiRC": [],
++    "COPA": [],
++    "BoolQA": []
++}
+\ No newline at end of file
+diff --git a/configs/long_order4_configs/dbpedia/test_tasks.json b/configs/long_order4_configs/dbpedia/test_tasks.json
+new file mode 100644
+index 0000000..adec0f4
+--- /dev/null
++++ b/configs/long_order4_configs/dbpedia/test_tasks.json
+@@ -0,0 +1,65 @@
++{
++    "SC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "IMDB"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "yelp"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "amazon"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "SST-2"
++        }
++    ],
++    "TC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "dbpedia"
++        }
++    ],
++    "NLI": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "MNLI"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "CB"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "RTE"
++        }
++    ],
++    "QQP": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "QQP"
++        }
++    ],
++    "WiC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "WiC"
++        }
++    ],
++    "MultiRC": [],
++    "COPA": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "COPA"
++        }
++    ],
++    "BoolQA": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "BoolQA"
++        }
++    ]
++}
+\ No newline at end of file
+diff --git a/configs/long_order4_configs/dbpedia/train_tasks.json b/configs/long_order4_configs/dbpedia/train_tasks.json
+new file mode 100644
+index 0000000..2cef9e7
+--- /dev/null
++++ b/configs/long_order4_configs/dbpedia/train_tasks.json
+@@ -0,0 +1,15 @@
++{
++    "SC": [],
++    "TC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "dbpedia"
++        }
++    ],
++    "NLI": [],
++    "QQP": [],
++    "WiC": [],
++    "MultiRC": [],
++    "COPA": [],
++    "BoolQA": []
++}
+\ No newline at end of file
+diff --git a/configs/long_order4_configs/yahoo/dev_tasks.json b/configs/long_order4_configs/yahoo/dev_tasks.json
+new file mode 100644
+index 0000000..fe1b0da
+--- /dev/null
++++ b/configs/long_order4_configs/yahoo/dev_tasks.json
+@@ -0,0 +1,10 @@
++{
++    "SC": [],
++    "TC": [],
++    "NLI": [],
++    "QQP": [],
++    "WiC": [],
++    "MultiRC": [],
++    "COPA": [],
++    "BoolQA": []
++}
+\ No newline at end of file
+diff --git a/configs/long_order4_configs/yahoo/test_tasks.json b/configs/long_order4_configs/yahoo/test_tasks.json
+new file mode 100644
+index 0000000..a6ca2eb
+--- /dev/null
++++ b/configs/long_order4_configs/yahoo/test_tasks.json
+@@ -0,0 +1,78 @@
++{
++    "SC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "IMDB"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "yelp"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "amazon"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "SST-2"
++        }
++    ],
++    "TC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "dbpedia"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "agnews"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "yahoo"
++        }
++    ],
++    "NLI": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "MNLI"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "CB"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "RTE"
++        }
++    ],
++    "QQP": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "QQP"
++        }
++    ],
++    "WiC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "WiC"
++        }
++    ],
++    "MultiRC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "MultiRC"
++        }
++    ],
++    "COPA": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "COPA"
++        }
++    ],
++    "BoolQA": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "BoolQA"
++        }
++    ]
++}
+\ No newline at end of file
+diff --git a/configs/long_order4_configs/yahoo/train_tasks.json b/configs/long_order4_configs/yahoo/train_tasks.json
+new file mode 100644
+index 0000000..1b2daa6
+--- /dev/null
++++ b/configs/long_order4_configs/yahoo/train_tasks.json
+@@ -0,0 +1,15 @@
++{
++    "SC": [],
++    "TC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "yahoo"
++        }
++    ],
++    "NLI": [],
++    "QQP": [],
++    "WiC": [],
++    "MultiRC": [],
++    "COPA": [],
++    "BoolQA": []
++}
+\ No newline at end of file
+diff --git a/configs/long_order4_configs/yelp/dev_tasks.json b/configs/long_order4_configs/yelp/dev_tasks.json
+new file mode 100644
+index 0000000..fe1b0da
+--- /dev/null
++++ b/configs/long_order4_configs/yelp/dev_tasks.json
+@@ -0,0 +1,10 @@
++{
++    "SC": [],
++    "TC": [],
++    "NLI": [],
++    "QQP": [],
++    "WiC": [],
++    "MultiRC": [],
++    "COPA": [],
++    "BoolQA": []
++}
+\ No newline at end of file
+diff --git a/configs/long_order4_configs/yelp/test_tasks.json b/configs/long_order4_configs/yelp/test_tasks.json
+new file mode 100644
+index 0000000..35a452c
+--- /dev/null
++++ b/configs/long_order4_configs/yelp/test_tasks.json
+@@ -0,0 +1,52 @@
++{
++    "SC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "IMDB"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "yelp"
++        }
++    ],
++    "TC": [],
++    "NLI": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "MNLI"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "CB"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "RTE"
++        }
++    ],
++    "QQP": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "QQP"
++        }
++    ],
++    "WiC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "WiC"
++        }
++    ],
++    "MultiRC": [],
++    "COPA": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "COPA"
++        }
++    ],
++    "BoolQA": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "BoolQA"
++        }
++    ]
++}
+\ No newline at end of file
+diff --git a/configs/long_order4_configs/yelp/train_tasks.json b/configs/long_order4_configs/yelp/train_tasks.json
+new file mode 100644
+index 0000000..d90ddbf
+--- /dev/null
++++ b/configs/long_order4_configs/yelp/train_tasks.json
+@@ -0,0 +1,15 @@
++{
++    "SC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "yelp"
++        }
++    ],
++    "TC": [],
++    "NLI": [],
++    "QQP": [],
++    "WiC": [],
++    "MultiRC": [],
++    "COPA": [],
++    "BoolQA": []
++}
+\ No newline at end of file
+diff --git a/configs/long_order5_configs/BoolQA/dev_tasks.json b/configs/long_order5_configs/BoolQA/dev_tasks.json
+new file mode 100644
+index 0000000..fe1b0da
+--- /dev/null
++++ b/configs/long_order5_configs/BoolQA/dev_tasks.json
+@@ -0,0 +1,10 @@
++{
++    "SC": [],
++    "TC": [],
++    "NLI": [],
++    "QQP": [],
++    "WiC": [],
++    "MultiRC": [],
++    "COPA": [],
++    "BoolQA": []
++}
+\ No newline at end of file
+diff --git a/configs/long_order5_configs/BoolQA/test_tasks.json b/configs/long_order5_configs/BoolQA/test_tasks.json
+new file mode 100644
+index 0000000..dd8f518
+--- /dev/null
++++ b/configs/long_order5_configs/BoolQA/test_tasks.json
+@@ -0,0 +1,20 @@
++{
++    "SC": [],
++    "TC": [],
++    "NLI": [],
++    "QQP": [],
++    "WiC": [],
++    "MultiRC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "MultiRC"
++        }
++    ],
++    "COPA": [],
++    "BoolQA": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "BoolQA"
++        }
++    ]
++}
+\ No newline at end of file
+diff --git a/configs/long_order5_configs/BoolQA/train_tasks.json b/configs/long_order5_configs/BoolQA/train_tasks.json
+new file mode 100644
+index 0000000..98ebea4
+--- /dev/null
++++ b/configs/long_order5_configs/BoolQA/train_tasks.json
+@@ -0,0 +1,15 @@
++{
++    "SC": [],
++    "TC": [],
++    "NLI": [],
++    "QQP": [],
++    "WiC": [],
++    "MultiRC": [],
++    "COPA": [],
++    "BoolQA": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "BoolQA"
++        }
++    ]
++}
+\ No newline at end of file
+diff --git a/configs/long_order5_configs/CB/dev_tasks.json b/configs/long_order5_configs/CB/dev_tasks.json
+new file mode 100644
+index 0000000..fe1b0da
+--- /dev/null
++++ b/configs/long_order5_configs/CB/dev_tasks.json
+@@ -0,0 +1,10 @@
++{
++    "SC": [],
++    "TC": [],
++    "NLI": [],
++    "QQP": [],
++    "WiC": [],
++    "MultiRC": [],
++    "COPA": [],
++    "BoolQA": []
++}
+\ No newline at end of file
+diff --git a/configs/long_order5_configs/CB/test_tasks.json b/configs/long_order5_configs/CB/test_tasks.json
+new file mode 100644
+index 0000000..8fc0d2c
+--- /dev/null
++++ b/configs/long_order5_configs/CB/test_tasks.json
+@@ -0,0 +1,34 @@
++{
++    "SC": [],
++    "TC": [],
++    "NLI": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "MNLI"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "CB"
++        }
++    ],
++    "QQP": [],
++    "WiC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "WiC"
++        }
++    ],
++    "MultiRC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "MultiRC"
++        }
++    ],
++    "COPA": [],
++    "BoolQA": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "BoolQA"
++        }
++    ]
++}
+\ No newline at end of file
+diff --git a/configs/long_order5_configs/CB/train_tasks.json b/configs/long_order5_configs/CB/train_tasks.json
+new file mode 100644
+index 0000000..1c33c35
+--- /dev/null
++++ b/configs/long_order5_configs/CB/train_tasks.json
+@@ -0,0 +1,15 @@
++{
++    "SC": [],
++    "TC": [],
++    "NLI": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "CB"
++        }
++    ],
++    "QQP": [],
++    "WiC": [],
++    "MultiRC": [],
++    "COPA": [],
++    "BoolQA": []
++}
+\ No newline at end of file
+diff --git a/configs/long_order5_configs/COPA/dev_tasks.json b/configs/long_order5_configs/COPA/dev_tasks.json
+new file mode 100644
+index 0000000..fe1b0da
+--- /dev/null
++++ b/configs/long_order5_configs/COPA/dev_tasks.json
+@@ -0,0 +1,10 @@
++{
++    "SC": [],
++    "TC": [],
++    "NLI": [],
++    "QQP": [],
++    "WiC": [],
++    "MultiRC": [],
++    "COPA": [],
++    "BoolQA": []
++}
+\ No newline at end of file
+diff --git a/configs/long_order5_configs/COPA/test_tasks.json b/configs/long_order5_configs/COPA/test_tasks.json
+new file mode 100644
+index 0000000..76a9b70
+--- /dev/null
++++ b/configs/long_order5_configs/COPA/test_tasks.json
+@@ -0,0 +1,39 @@
++{
++    "SC": [],
++    "TC": [],
++    "NLI": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "MNLI"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "CB"
++        }
++    ],
++    "QQP": [],
++    "WiC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "WiC"
++        }
++    ],
++    "MultiRC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "MultiRC"
++        }
++    ],
++    "COPA": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "COPA"
++        }
++    ],
++    "BoolQA": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "BoolQA"
++        }
++    ]
++}
+\ No newline at end of file
+diff --git a/configs/long_order5_configs/COPA/train_tasks.json b/configs/long_order5_configs/COPA/train_tasks.json
+new file mode 100644
+index 0000000..9b95523
+--- /dev/null
++++ b/configs/long_order5_configs/COPA/train_tasks.json
+@@ -0,0 +1,15 @@
++{
++    "SC": [],
++    "TC": [],
++    "NLI": [],
++    "QQP": [],
++    "WiC": [],
++    "MultiRC": [],
++    "COPA": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "COPA"
++        }
++    ],
++    "BoolQA": []
++}
+\ No newline at end of file
+diff --git a/configs/long_order5_configs/IMDB/dev_tasks.json b/configs/long_order5_configs/IMDB/dev_tasks.json
+new file mode 100644
+index 0000000..fe1b0da
+--- /dev/null
++++ b/configs/long_order5_configs/IMDB/dev_tasks.json
+@@ -0,0 +1,10 @@
++{
++    "SC": [],
++    "TC": [],
++    "NLI": [],
++    "QQP": [],
++    "WiC": [],
++    "MultiRC": [],
++    "COPA": [],
++    "BoolQA": []
++}
+\ No newline at end of file
+diff --git a/configs/long_order5_configs/IMDB/test_tasks.json b/configs/long_order5_configs/IMDB/test_tasks.json
+new file mode 100644
+index 0000000..e7270ad
+--- /dev/null
++++ b/configs/long_order5_configs/IMDB/test_tasks.json
+@@ -0,0 +1,53 @@
++{
++    "SC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "IMDB"
++        }
++    ],
++    "TC": [],
++    "NLI": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "MNLI"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "CB"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "RTE"
++        }
++    ],
++    "QQP": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "QQP"
++        }
++    ],
++    "WiC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "WiC"
++        }
++    ],
++    "MultiRC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "MultiRC"
++        }
++    ],
++    "COPA": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "COPA"
++        }
++    ],
++    "BoolQA": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "BoolQA"
++        }
++    ]
++}
+\ No newline at end of file
+diff --git a/configs/long_order5_configs/IMDB/train_tasks.json b/configs/long_order5_configs/IMDB/train_tasks.json
+new file mode 100644
+index 0000000..9c30e1d
+--- /dev/null
++++ b/configs/long_order5_configs/IMDB/train_tasks.json
+@@ -0,0 +1,15 @@
++{
++    "SC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "IMDB"
++        }
++    ],
++    "TC": [],
++    "NLI": [],
++    "QQP": [],
++    "WiC": [],
++    "MultiRC": [],
++    "COPA": [],
++    "BoolQA": []
++}
+\ No newline at end of file
+diff --git a/configs/long_order5_configs/MNLI/dev_tasks.json b/configs/long_order5_configs/MNLI/dev_tasks.json
+new file mode 100644
+index 0000000..fe1b0da
+--- /dev/null
++++ b/configs/long_order5_configs/MNLI/dev_tasks.json
+@@ -0,0 +1,10 @@
++{
++    "SC": [],
++    "TC": [],
++    "NLI": [],
++    "QQP": [],
++    "WiC": [],
++    "MultiRC": [],
++    "COPA": [],
++    "BoolQA": []
++}
+\ No newline at end of file
+diff --git a/configs/long_order5_configs/MNLI/test_tasks.json b/configs/long_order5_configs/MNLI/test_tasks.json
+new file mode 100644
+index 0000000..53aeecc
+--- /dev/null
++++ b/configs/long_order5_configs/MNLI/test_tasks.json
+@@ -0,0 +1,30 @@
++{
++    "SC": [],
++    "TC": [],
++    "NLI": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "MNLI"
++        }
++    ],
++    "QQP": [],
++    "WiC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "WiC"
++        }
++    ],
++    "MultiRC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "MultiRC"
++        }
++    ],
++    "COPA": [],
++    "BoolQA": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "BoolQA"
++        }
++    ]
++}
+\ No newline at end of file
+diff --git a/configs/long_order5_configs/MNLI/train_tasks.json b/configs/long_order5_configs/MNLI/train_tasks.json
+new file mode 100644
+index 0000000..1f78bd7
+--- /dev/null
++++ b/configs/long_order5_configs/MNLI/train_tasks.json
+@@ -0,0 +1,15 @@
++{
++    "SC": [],
++    "TC": [],
++    "NLI": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "MNLI"
++        }
++    ],
++    "QQP": [],
++    "WiC": [],
++    "MultiRC": [],
++    "COPA": [],
++    "BoolQA": []
++}
+\ No newline at end of file
+diff --git a/configs/long_order5_configs/MultiRC/dev_tasks.json b/configs/long_order5_configs/MultiRC/dev_tasks.json
+new file mode 100644
+index 0000000..fe1b0da
+--- /dev/null
++++ b/configs/long_order5_configs/MultiRC/dev_tasks.json
+@@ -0,0 +1,10 @@
++{
++    "SC": [],
++    "TC": [],
++    "NLI": [],
++    "QQP": [],
++    "WiC": [],
++    "MultiRC": [],
++    "COPA": [],
++    "BoolQA": []
++}
+\ No newline at end of file
+diff --git a/configs/long_order5_configs/MultiRC/test_tasks.json b/configs/long_order5_configs/MultiRC/test_tasks.json
+new file mode 100644
+index 0000000..663b8ed
+--- /dev/null
++++ b/configs/long_order5_configs/MultiRC/test_tasks.json
+@@ -0,0 +1,15 @@
++{
++    "SC": [],
++    "TC": [],
++    "NLI": [],
++    "QQP": [],
++    "WiC": [],
++    "MultiRC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "MultiRC"
++        }
++    ],
++    "COPA": [],
++    "BoolQA": []
++}
+\ No newline at end of file
+diff --git a/configs/long_order5_configs/MultiRC/train_tasks.json b/configs/long_order5_configs/MultiRC/train_tasks.json
+new file mode 100644
+index 0000000..663b8ed
+--- /dev/null
++++ b/configs/long_order5_configs/MultiRC/train_tasks.json
+@@ -0,0 +1,15 @@
++{
++    "SC": [],
++    "TC": [],
++    "NLI": [],
++    "QQP": [],
++    "WiC": [],
++    "MultiRC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "MultiRC"
++        }
++    ],
++    "COPA": [],
++    "BoolQA": []
++}
+\ No newline at end of file
+diff --git a/configs/long_order5_configs/QQP/dev_tasks.json b/configs/long_order5_configs/QQP/dev_tasks.json
+new file mode 100644
+index 0000000..fe1b0da
+--- /dev/null
++++ b/configs/long_order5_configs/QQP/dev_tasks.json
+@@ -0,0 +1,10 @@
++{
++    "SC": [],
++    "TC": [],
++    "NLI": [],
++    "QQP": [],
++    "WiC": [],
++    "MultiRC": [],
++    "COPA": [],
++    "BoolQA": []
++}
+\ No newline at end of file
+diff --git a/configs/long_order5_configs/QQP/test_tasks.json b/configs/long_order5_configs/QQP/test_tasks.json
+new file mode 100644
+index 0000000..cdf0f40
+--- /dev/null
++++ b/configs/long_order5_configs/QQP/test_tasks.json
+@@ -0,0 +1,44 @@
++{
++    "SC": [],
++    "TC": [],
++    "NLI": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "MNLI"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "CB"
++        }
++    ],
++    "QQP": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "QQP"
++        }
++    ],
++    "WiC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "WiC"
++        }
++    ],
++    "MultiRC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "MultiRC"
++        }
++    ],
++    "COPA": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "COPA"
++        }
++    ],
++    "BoolQA": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "BoolQA"
++        }
++    ]
++}
+\ No newline at end of file
+diff --git a/configs/long_order5_configs/QQP/train_tasks.json b/configs/long_order5_configs/QQP/train_tasks.json
+new file mode 100644
+index 0000000..cf7210f
+--- /dev/null
++++ b/configs/long_order5_configs/QQP/train_tasks.json
+@@ -0,0 +1,15 @@
++{
++    "SC": [],
++    "TC": [],
++    "NLI": [],
++    "QQP": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "QQP"
++        }
++    ],
++    "WiC": [],
++    "MultiRC": [],
++    "COPA": [],
++    "BoolQA": []
++}
+\ No newline at end of file
+diff --git a/configs/long_order5_configs/RTE/dev_tasks.json b/configs/long_order5_configs/RTE/dev_tasks.json
+new file mode 100644
+index 0000000..fe1b0da
+--- /dev/null
++++ b/configs/long_order5_configs/RTE/dev_tasks.json
+@@ -0,0 +1,10 @@
++{
++    "SC": [],
++    "TC": [],
++    "NLI": [],
++    "QQP": [],
++    "WiC": [],
++    "MultiRC": [],
++    "COPA": [],
++    "BoolQA": []
++}
+\ No newline at end of file
+diff --git a/configs/long_order5_configs/RTE/test_tasks.json b/configs/long_order5_configs/RTE/test_tasks.json
+new file mode 100644
+index 0000000..e2a141e
+--- /dev/null
++++ b/configs/long_order5_configs/RTE/test_tasks.json
+@@ -0,0 +1,48 @@
++{
++    "SC": [],
++    "TC": [],
++    "NLI": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "MNLI"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "CB"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "RTE"
++        }
++    ],
++    "QQP": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "QQP"
++        }
++    ],
++    "WiC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "WiC"
++        }
++    ],
++    "MultiRC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "MultiRC"
++        }
++    ],
++    "COPA": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "COPA"
++        }
++    ],
++    "BoolQA": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "BoolQA"
++        }
++    ]
++}
+\ No newline at end of file
+diff --git a/configs/long_order5_configs/RTE/train_tasks.json b/configs/long_order5_configs/RTE/train_tasks.json
+new file mode 100644
+index 0000000..9d37814
+--- /dev/null
++++ b/configs/long_order5_configs/RTE/train_tasks.json
+@@ -0,0 +1,15 @@
++{
++    "SC": [],
++    "TC": [],
++    "NLI": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "RTE"
++        }
++    ],
++    "QQP": [],
++    "WiC": [],
++    "MultiRC": [],
++    "COPA": [],
++    "BoolQA": []
++}
+\ No newline at end of file
+diff --git a/configs/long_order5_configs/SST-2/dev_tasks.json b/configs/long_order5_configs/SST-2/dev_tasks.json
+new file mode 100644
+index 0000000..fe1b0da
+--- /dev/null
++++ b/configs/long_order5_configs/SST-2/dev_tasks.json
+@@ -0,0 +1,10 @@
++{
++    "SC": [],
++    "TC": [],
++    "NLI": [],
++    "QQP": [],
++    "WiC": [],
++    "MultiRC": [],
++    "COPA": [],
++    "BoolQA": []
++}
+\ No newline at end of file
+diff --git a/configs/long_order5_configs/SST-2/test_tasks.json b/configs/long_order5_configs/SST-2/test_tasks.json
+new file mode 100644
+index 0000000..3aedb00
+--- /dev/null
++++ b/configs/long_order5_configs/SST-2/test_tasks.json
+@@ -0,0 +1,57 @@
++{
++    "SC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "IMDB"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "SST-2"
++        }
++    ],
++    "TC": [],
++    "NLI": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "MNLI"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "CB"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "RTE"
++        }
++    ],
++    "QQP": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "QQP"
++        }
++    ],
++    "WiC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "WiC"
++        }
++    ],
++    "MultiRC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "MultiRC"
++        }
++    ],
++    "COPA": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "COPA"
++        }
++    ],
++    "BoolQA": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "BoolQA"
++        }
++    ]
++}
+\ No newline at end of file
+diff --git a/configs/long_order5_configs/SST-2/train_tasks.json b/configs/long_order5_configs/SST-2/train_tasks.json
+new file mode 100644
+index 0000000..7c088d6
+--- /dev/null
++++ b/configs/long_order5_configs/SST-2/train_tasks.json
+@@ -0,0 +1,15 @@
++{
++    "SC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "SST-2"
++        }
++    ],
++    "TC": [],
++    "NLI": [],
++    "QQP": [],
++    "WiC": [],
++    "MultiRC": [],
++    "COPA": [],
++    "BoolQA": []
++}
+\ No newline at end of file
+diff --git a/configs/long_order5_configs/WiC/dev_tasks.json b/configs/long_order5_configs/WiC/dev_tasks.json
+new file mode 100644
+index 0000000..fe1b0da
+--- /dev/null
++++ b/configs/long_order5_configs/WiC/dev_tasks.json
+@@ -0,0 +1,10 @@
++{
++    "SC": [],
++    "TC": [],
++    "NLI": [],
++    "QQP": [],
++    "WiC": [],
++    "MultiRC": [],
++    "COPA": [],
++    "BoolQA": []
++}
+\ No newline at end of file
+diff --git a/configs/long_order5_configs/WiC/test_tasks.json b/configs/long_order5_configs/WiC/test_tasks.json
+new file mode 100644
+index 0000000..3102d2e
+--- /dev/null
++++ b/configs/long_order5_configs/WiC/test_tasks.json
+@@ -0,0 +1,25 @@
++{
++    "SC": [],
++    "TC": [],
++    "NLI": [],
++    "QQP": [],
++    "WiC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "WiC"
++        }
++    ],
++    "MultiRC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "MultiRC"
++        }
++    ],
++    "COPA": [],
++    "BoolQA": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "BoolQA"
++        }
++    ]
++}
+\ No newline at end of file
+diff --git a/configs/long_order5_configs/WiC/train_tasks.json b/configs/long_order5_configs/WiC/train_tasks.json
+new file mode 100644
+index 0000000..4e2fd40
+--- /dev/null
++++ b/configs/long_order5_configs/WiC/train_tasks.json
+@@ -0,0 +1,15 @@
++{
++    "SC": [],
++    "TC": [],
++    "NLI": [],
++    "QQP": [],
++    "WiC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "WiC"
++        }
++    ],
++    "MultiRC": [],
++    "COPA": [],
++    "BoolQA": []
++}
+\ No newline at end of file
+diff --git a/configs/long_order5_configs/agnews/dev_tasks.json b/configs/long_order5_configs/agnews/dev_tasks.json
+new file mode 100644
+index 0000000..fe1b0da
+--- /dev/null
++++ b/configs/long_order5_configs/agnews/dev_tasks.json
+@@ -0,0 +1,10 @@
++{
++    "SC": [],
++    "TC": [],
++    "NLI": [],
++    "QQP": [],
++    "WiC": [],
++    "MultiRC": [],
++    "COPA": [],
++    "BoolQA": []
++}
+\ No newline at end of file
+diff --git a/configs/long_order5_configs/agnews/test_tasks.json b/configs/long_order5_configs/agnews/test_tasks.json
+new file mode 100644
+index 0000000..5ad5063
+--- /dev/null
++++ b/configs/long_order5_configs/agnews/test_tasks.json
+@@ -0,0 +1,66 @@
++{
++    "SC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "IMDB"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "SST-2"
++        }
++    ],
++    "TC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "dbpedia"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "agnews"
++        }
++    ],
++    "NLI": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "MNLI"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "CB"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "RTE"
++        }
++    ],
++    "QQP": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "QQP"
++        }
++    ],
++    "WiC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "WiC"
++        }
++    ],
++    "MultiRC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "MultiRC"
++        }
++    ],
++    "COPA": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "COPA"
++        }
++    ],
++    "BoolQA": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "BoolQA"
++        }
++    ]
++}
+\ No newline at end of file
+diff --git a/configs/long_order5_configs/agnews/train_tasks.json b/configs/long_order5_configs/agnews/train_tasks.json
+new file mode 100644
+index 0000000..3cfe467
+--- /dev/null
++++ b/configs/long_order5_configs/agnews/train_tasks.json
+@@ -0,0 +1,15 @@
++{
++    "SC": [],
++    "TC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "agnews"
++        }
++    ],
++    "NLI": [],
++    "QQP": [],
++    "WiC": [],
++    "MultiRC": [],
++    "COPA": [],
++    "BoolQA": []
++}
+\ No newline at end of file
+diff --git a/configs/long_order5_configs/amazon/dev_tasks.json b/configs/long_order5_configs/amazon/dev_tasks.json
+new file mode 100644
+index 0000000..fe1b0da
+--- /dev/null
++++ b/configs/long_order5_configs/amazon/dev_tasks.json
+@@ -0,0 +1,10 @@
++{
++    "SC": [],
++    "TC": [],
++    "NLI": [],
++    "QQP": [],
++    "WiC": [],
++    "MultiRC": [],
++    "COPA": [],
++    "BoolQA": []
++}
+\ No newline at end of file
+diff --git a/configs/long_order5_configs/amazon/test_tasks.json b/configs/long_order5_configs/amazon/test_tasks.json
+new file mode 100644
+index 0000000..37b5230
+--- /dev/null
++++ b/configs/long_order5_configs/amazon/test_tasks.json
+@@ -0,0 +1,74 @@
++{
++    "SC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "IMDB"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "SST-2"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "yelp"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "amazon"
++        }
++    ],
++    "TC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "dbpedia"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "agnews"
++        }
++    ],
++    "NLI": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "MNLI"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "CB"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "RTE"
++        }
++    ],
++    "QQP": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "QQP"
++        }
++    ],
++    "WiC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "WiC"
++        }
++    ],
++    "MultiRC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "MultiRC"
++        }
++    ],
++    "COPA": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "COPA"
++        }
++    ],
++    "BoolQA": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "BoolQA"
++        }
++    ]
++}
+\ No newline at end of file
+diff --git a/configs/long_order5_configs/amazon/train_tasks.json b/configs/long_order5_configs/amazon/train_tasks.json
+new file mode 100644
+index 0000000..83153f9
+--- /dev/null
++++ b/configs/long_order5_configs/amazon/train_tasks.json
+@@ -0,0 +1,15 @@
++{
++    "SC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "amazon"
++        }
++    ],
++    "TC": [],
++    "NLI": [],
++    "QQP": [],
++    "WiC": [],
++    "MultiRC": [],
++    "COPA": [],
++    "BoolQA": []
++}
+\ No newline at end of file
+diff --git a/configs/long_order5_configs/dbpedia/dev_tasks.json b/configs/long_order5_configs/dbpedia/dev_tasks.json
+new file mode 100644
+index 0000000..fe1b0da
+--- /dev/null
++++ b/configs/long_order5_configs/dbpedia/dev_tasks.json
+@@ -0,0 +1,10 @@
++{
++    "SC": [],
++    "TC": [],
++    "NLI": [],
++    "QQP": [],
++    "WiC": [],
++    "MultiRC": [],
++    "COPA": [],
++    "BoolQA": []
++}
+\ No newline at end of file
+diff --git a/configs/long_order5_configs/dbpedia/test_tasks.json b/configs/long_order5_configs/dbpedia/test_tasks.json
+new file mode 100644
+index 0000000..b7acdda
+--- /dev/null
++++ b/configs/long_order5_configs/dbpedia/test_tasks.json
+@@ -0,0 +1,62 @@
++{
++    "SC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "IMDB"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "SST-2"
++        }
++    ],
++    "TC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "dbpedia"
++        }
++    ],
++    "NLI": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "MNLI"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "CB"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "RTE"
++        }
++    ],
++    "QQP": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "QQP"
++        }
++    ],
++    "WiC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "WiC"
++        }
++    ],
++    "MultiRC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "MultiRC"
++        }
++    ],
++    "COPA": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "COPA"
++        }
++    ],
++    "BoolQA": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "BoolQA"
++        }
++    ]
++}
+\ No newline at end of file
+diff --git a/configs/long_order5_configs/dbpedia/train_tasks.json b/configs/long_order5_configs/dbpedia/train_tasks.json
+new file mode 100644
+index 0000000..2cef9e7
+--- /dev/null
++++ b/configs/long_order5_configs/dbpedia/train_tasks.json
+@@ -0,0 +1,15 @@
++{
++    "SC": [],
++    "TC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "dbpedia"
++        }
++    ],
++    "NLI": [],
++    "QQP": [],
++    "WiC": [],
++    "MultiRC": [],
++    "COPA": [],
++    "BoolQA": []
++}
+\ No newline at end of file
+diff --git a/configs/long_order5_configs/yahoo/dev_tasks.json b/configs/long_order5_configs/yahoo/dev_tasks.json
+new file mode 100644
+index 0000000..fe1b0da
+--- /dev/null
++++ b/configs/long_order5_configs/yahoo/dev_tasks.json
+@@ -0,0 +1,10 @@
++{
++    "SC": [],
++    "TC": [],
++    "NLI": [],
++    "QQP": [],
++    "WiC": [],
++    "MultiRC": [],
++    "COPA": [],
++    "BoolQA": []
++}
+\ No newline at end of file
+diff --git a/configs/long_order5_configs/yahoo/test_tasks.json b/configs/long_order5_configs/yahoo/test_tasks.json
+new file mode 100644
+index 0000000..664773b
+--- /dev/null
++++ b/configs/long_order5_configs/yahoo/test_tasks.json
+@@ -0,0 +1,78 @@
++{
++    "SC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "IMDB"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "SST-2"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "yelp"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "amazon"
++        }
++    ],
++    "TC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "dbpedia"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "agnews"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "yahoo"
++        }
++    ],
++    "NLI": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "MNLI"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "CB"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "RTE"
++        }
++    ],
++    "QQP": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "QQP"
++        }
++    ],
++    "WiC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "WiC"
++        }
++    ],
++    "MultiRC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "MultiRC"
++        }
++    ],
++    "COPA": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "COPA"
++        }
++    ],
++    "BoolQA": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "BoolQA"
++        }
++    ]
++}
+\ No newline at end of file
+diff --git a/configs/long_order5_configs/yahoo/train_tasks.json b/configs/long_order5_configs/yahoo/train_tasks.json
+new file mode 100644
+index 0000000..1b2daa6
+--- /dev/null
++++ b/configs/long_order5_configs/yahoo/train_tasks.json
+@@ -0,0 +1,15 @@
++{
++    "SC": [],
++    "TC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "yahoo"
++        }
++    ],
++    "NLI": [],
++    "QQP": [],
++    "WiC": [],
++    "MultiRC": [],
++    "COPA": [],
++    "BoolQA": []
++}
+\ No newline at end of file
+diff --git a/configs/long_order5_configs/yelp/dev_tasks.json b/configs/long_order5_configs/yelp/dev_tasks.json
+new file mode 100644
+index 0000000..fe1b0da
+--- /dev/null
++++ b/configs/long_order5_configs/yelp/dev_tasks.json
+@@ -0,0 +1,10 @@
++{
++    "SC": [],
++    "TC": [],
++    "NLI": [],
++    "QQP": [],
++    "WiC": [],
++    "MultiRC": [],
++    "COPA": [],
++    "BoolQA": []
++}
+\ No newline at end of file
+diff --git a/configs/long_order5_configs/yelp/test_tasks.json b/configs/long_order5_configs/yelp/test_tasks.json
+new file mode 100644
+index 0000000..d62d6c7
+--- /dev/null
++++ b/configs/long_order5_configs/yelp/test_tasks.json
+@@ -0,0 +1,70 @@
++{
++    "SC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "IMDB"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "SST-2"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "yelp"
++        }
++    ],
++    "TC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "dbpedia"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "agnews"
++        }
++    ],
++    "NLI": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "MNLI"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "CB"
++        },
++        {
++            "sampling strategy": "full",
++            "dataset name": "RTE"
++        }
++    ],
++    "QQP": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "QQP"
++        }
++    ],
++    "WiC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "WiC"
++        }
++    ],
++    "MultiRC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "MultiRC"
++        }
++    ],
++    "COPA": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "COPA"
++        }
++    ],
++    "BoolQA": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "BoolQA"
++        }
++    ]
++}
+\ No newline at end of file
+diff --git a/configs/long_order5_configs/yelp/train_tasks.json b/configs/long_order5_configs/yelp/train_tasks.json
+new file mode 100644
+index 0000000..d90ddbf
+--- /dev/null
++++ b/configs/long_order5_configs/yelp/train_tasks.json
+@@ -0,0 +1,15 @@
++{
++    "SC": [
++        {
++            "sampling strategy": "full",
++            "dataset name": "yelp"
++        }
++    ],
++    "TC": [],
++    "NLI": [],
++    "QQP": [],
++    "WiC": [],
++    "MultiRC": [],
++    "COPA": [],
++    "BoolQA": []
++}
+\ No newline at end of file

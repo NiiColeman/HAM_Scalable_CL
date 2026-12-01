@@ -1,0 +1,341 @@
+diff --git a/inference/infer_part.py b/inference/infer_part.py
+index 30e1a5a..a2cb509 100644
+--- a/inference/infer_part.py
++++ b/inference/infer_part.py
+@@ -59,12 +59,15 @@ from model.Dynamic_network.DualPrompt import convert_DualPrompt_model
+ # dist.init_process_group(backend='nccl')
+ 
+ 
+-# add flash attention
+-from utils.flash_attention.llama_flash_att import replace_llama_attn_with_flash_attn
+-from utils.flash_attention.bloom_flash_att import replace_bloom_attn_with_flash_attn
+-
+-replace_llama_attn_with_flash_attn()
+-replace_bloom_attn_with_flash_attn()
++# add flash attention (Llama and Bloom only). flash_attn has no build for these Blackwell GPUs;
++# without it the models keep transformers' default attention.
++try:
++    from utils.flash_attention.llama_flash_att import replace_llama_attn_with_flash_attn
++    from utils.flash_attention.bloom_flash_att import replace_bloom_attn_with_flash_attn
++    replace_llama_attn_with_flash_attn()
++    replace_bloom_attn_with_flash_attn()
++except ImportError as _flash_error:
++    print(f"flash attention not used: {_flash_error}")
+ 
+ def parse_args():
+     def list_of_strings(arg):
+@@ -208,6 +211,10 @@ def main():
+     args = parse_args()
+     set_random_seed(args.seed)
+     device = torch.device("cuda")
++    if os.environ.get("GPU_MEM_CAP_GB"):
++        _index = torch.cuda.current_device()
++        _total = torch.cuda.get_device_properties(_index).total_memory
++        torch.cuda.set_per_process_memory_fraction(min(1.0, float(os.environ["GPU_MEM_CAP_GB"]) * 1024**3 / _total), _index)
+     tokenizer = load_hf_tokenizer(args.model_name_or_path, fast_tokenizer=True)
+     
+     def prediction(model, infer_dataloader):
+@@ -339,6 +346,10 @@ def main():
+             elif name.find("lora_") != -1:
+                 param.requires_grad = False
+     
++    if args.CL_method == "HAM":
++        from ham.models import lm as ham_lm
++        model = ham_lm.load_for_inference(model, inference_model_path)
++
+     if args.CL_method == "lora":
+         # from utils.my_peft import PeftModel
+         # model = PeftModel.from_pretrained(model, inference_model_path)
+@@ -400,7 +411,7 @@ def main():
+     # lora_methods: [LFPT5, lora, O_LoRA, Tree_LoRA, OGD]
+     # lora not in lower case:
+     # if "lora" not in str(args.CL_method).lower() and args.CL_method not in ['LFPT5', 'OGD', 'FIX']:
+-    if "lora" not in str(args.CL_method).lower() and args.CL_method not in ['LFPT5', 'OGD', 'FIX', 'TaSL', 'SAPT']:
++    if "lora" not in str(args.CL_method).lower() and args.CL_method not in ['LFPT5', 'OGD', 'FIX', 'TaSL', 'SAPT', 'HAM']:
+         print("Line 400")
+         # if args.CL_method != "O_LoRA" and args.CL_method != "Tree_LoRA" and args.CL_method != "LFPT5":
+         inference_model = torch.load(os.path.join(inference_model_path, "pytorch_model.bin"))
+diff --git a/training/main.py b/training/main.py
+index 67c0994..661f4c9 100644
+--- a/training/main.py
++++ b/training/main.py
+@@ -44,12 +44,15 @@ from utils.ds_utils import get_train_ds_config
+ from utils.module.lora import convert_linear_layer_to_lora, convert_lora_to_linear_layer, only_optimize_lora_parameters
+ from utils.model.model_utils import create_hf_model
+ 
+-# # add flash attention
+-from utils.flash_attention.llama_flash_att import replace_llama_attn_with_flash_attn
+-from utils.flash_attention.bloom_flash_att import replace_bloom_attn_with_flash_attn
+-#
+-replace_llama_attn_with_flash_attn()
+-replace_bloom_attn_with_flash_attn()
++# add flash attention (Llama and Bloom only). flash_attn has no build for these Blackwell GPUs;
++# without it the models keep transformers' default attention.
++try:
++    from utils.flash_attention.llama_flash_att import replace_llama_attn_with_flash_attn
++    from utils.flash_attention.bloom_flash_att import replace_bloom_attn_with_flash_attn
++    replace_llama_attn_with_flash_attn()
++    replace_bloom_attn_with_flash_attn()
++except ImportError as _flash_error:
++    print(f"flash attention not used: {_flash_error}")
+ 
+ from model.Replay.LFPT5 import getInitialPrompt
+ from model.Dynamic_network.DualPrompt import convert_DualPrompt_model
+@@ -197,6 +200,16 @@ def parse_args():
+     parser.add_argument('--CL_method',
+                 default=None,
+                 help='continual learning method used')
++    # HAM (Hierarchical Adapters Merging); defaults follow the HAM paper, rank/alpha follow the
++    # LoRA baselines here (r=8, lora_alpha=32).
++    parser.add_argument('--ham_groups', type=int, default=2, help='HAM: G_max')
++    parser.add_argument('--ham_top_k', type=float, default=0.6, help='HAM: fraction of weights kept by pruning')
++    parser.add_argument('--ham_tau', type=float, default=0.03, help='HAM: similarity threshold')
++    parser.add_argument('--ham_grouping', type=str, default='balanced', help='HAM: balanced or main_text')
++    parser.add_argument('--ham_density', type=float, default=0.5, help='HAM: TIES/DARE density')
++    parser.add_argument('--ham_merges', type=str, default='ties,linear,dare_ties', help='HAM: final merges to save')
++    parser.add_argument('--ham_rank', type=int, default=8)
++    parser.add_argument('--ham_lora_alpha', type=float, default=32)
+     
+     parser.add_argument('--reg',
+                         default=0.0,
+@@ -251,6 +264,11 @@ def main():
+     else:
+         torch.cuda.set_device(args.local_rank)
+         device = torch.device("cuda", args.local_rank)
++    # Optional per-process GPU memory cap for shared GPUs (same for every method).
++    if os.environ.get("GPU_MEM_CAP_GB"):
++        _index = torch.cuda.current_device()
++        _total = torch.cuda.get_device_properties(_index).total_memory
++        torch.cuda.set_per_process_memory_fraction(min(1.0, float(os.environ["GPU_MEM_CAP_GB"]) * 1024**3 / _total), _index)
+         # Initializes the distributed backend which will take care of sychronizing nodes/GPUs
+         # torch.distributed.init_process_group(backend='nccl')
+         deepspeed.init_distributed()
+@@ -403,6 +421,16 @@ def main():
+                 param.requires_grad = False
+ 
+ 
++    if args.CL_method == "HAM":
++        from ham.models import lm as ham_lm
++        # DeepSpeed's bf16 mode casts the baselines' models to bf16; HAM's adapters stay fp32.
++        model = model.to(torch.bfloat16)
++        ham_layer_config = dict(target_modules=["q_proj", "v_proj"], r=args.ham_rank, lora_alpha=args.ham_lora_alpha,
++                                dropout=0.1, max_groups=args.ham_groups)
++        ham_layer_dict, ham_controller = ham_lm.inject(model, **ham_layer_config)
++        model.ham_layers = ham_layer_dict
++        model.ham_layer_config = ham_layer_config
++
+     if args.CL_method == "lora":
+         from utils.my_peft import get_peft_model, PromptTuningInit, PromptTuningConfig, LoraConfig, TaskType
+         # from utils.my_peft import get_peft_model, LoraConfig, TaskType
+@@ -585,17 +613,26 @@ def main():
+                     params.requires_grad = False
+                     
+ 
+-    optimizer, lr_scheduler = get_optimizer(model)
+-    model, optimizer, _, lr_scheduler = deepspeed.initialize(
+-        model=model,
+-        optimizer=optimizer,
+-        args=args,
+-        config=ds_config,
+-        lr_scheduler=lr_scheduler,
+-        dist_init_required=True)
++    if args.CL_method == "HAM":
++        # HAM builds a new optimizer for each task (model/Regular/HAM.py), without DeepSpeed.
++        model = model.to(device)
++        optimizer, lr_scheduler = None, None
++    else:
++        optimizer, lr_scheduler = get_optimizer(model)
++        model, optimizer, _, lr_scheduler = deepspeed.initialize(
++            model=model,
++            optimizer=optimizer,
++            args=args,
++            config=ds_config,
++            lr_scheduler=lr_scheduler,
++            dist_init_required=True)
+ 
+     if args.gradient_checkpointing:
+-        model.gradient_checkpointing_enable()
++        # Non-reentrant checkpointing: the base model is frozen, so with the reentrant default the
++        # checkpointed blocks' inputs need no gradient and the adapters inside them would get none.
++        # DeepSpeed's engine does not pass the call on, so it goes to the Hugging Face model inside.
++        hf_model = next(m for m in model.modules() if hasattr(m, "gradient_checkpointing_enable"))
++        hf_model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+ 
+     # Train!
+     print_rank_0("***** Running training *****", args.global_rank)
+diff --git a/training/params.py b/training/params.py
+index 2195490..73c1d2a 100644
+--- a/training/params.py
++++ b/training/params.py
+@@ -10,6 +10,7 @@ from model.Replay.LFPT5 import LFPT5
+ from model.Regular.O_LoRA import O_LoRA
+ from model.base_model import CL_Base_Model
+ from model.lora import lora
++from model.Regular.HAM import HAM
+ 
+ Method2Class = {"EWC"      : EWC,
+                 "GEM"      : GEM,  # Gradient Episodic Memory for Continual Learning
+@@ -22,7 +23,8 @@ Method2Class = {"EWC"      : EWC,
+                 "Hide_LoRA" : HideLoRA,
+                 "Tree_LoRA": Tree_LoRA,
+                 "base"     : CL_Base_Model,
+-                "lora"     : lora}  # SeqLoRA
++                "lora"     : lora,  # SeqLoRA
++                "HAM"      : HAM}  # Hierarchical Adapters Merging
+ 
+ AllDatasetName = ["C-STANCE", "FOMC", "MeetingBank", "Py150", "ScienceQA", "NumGLUE-cm", "NumGLUE-ds", "20Minuten"]
+ 
+diff --git a/utils/ds_utils.py b/utils/ds_utils.py
+index e870f56..5689ef5 100644
+--- a/utils/ds_utils.py
++++ b/utils/ds_utils.py
+@@ -30,7 +30,11 @@ def get_train_ds_config(offload,
+         "stage3_param_persistence_threshold": 1e4,
+         "stage3_max_live_parameters": 3e7,
+         "stage3_prefetch_bucket_size": 3e7,
+-        "memory_efficient_linear": False
++        "memory_efficient_linear": False,
++        # Small ZeRO-2 buckets (default 5e8 elements, about 1 GB in bf16, allocated in every
++        # backward pass): the adapters need far less, and one shared GPU has little memory to spare.
++        "reduce_bucket_size": 5e7,
++        "allgather_bucket_size": 5e7
+     }
+     return {
+         "train_batch_size": GLOBAL_BATCH_SIZE,
+diff --git a/model/Regular/HAM.py b/model/Regular/HAM.py
+new file mode 100644
+index 0000000..2d10195
+--- /dev/null
++++ b/model/Regular/HAM.py
+@@ -0,0 +1,131 @@
++"""HAM (Hierarchical Adapters Merging) as a TreeLoRA continual-learning method.
++
++The HAM logic is the `ham` package of the HAM repository (ham.core and ham.models.lm, shared with
++the O-LoRA / T5 integration and checked
++against the vision reconstruction). This class only runs it inside TreeLoRA's loop:
++
++  * training uses TreeLoRA's data loaders, learning rate, Adam betas (0.9, 0.95), gradient
++    accumulation and clipping (1.0); like the vision code, the optimizer is new for each task;
++  * TreeLoRA's DeepSpeed engine is not used: the base model is cast to bf16 (as DeepSpeed's
++    bf16 mode does for the baselines) and the HAM adapters and factors stay in fp32;
++  * after each task the adapter is pruned and grouped, and round <i> is saved as the model HAM
++    evaluates (groups weighted by their factors, Eq. 2 without a current adapter);
++  * after the last task each final merge is saved as output_dir/final_<merge>/<T-1>, so
++    TreeLoRA's inference (--start_round T-1) scores it on every task.
++"""
++
++import json
++import os
++
++import torch
++from tqdm import tqdm
++
++from model.base_model import CL_Base_Model
++from utils.utils import print_rank_0, to_device
++
++from ham.core import HAMCore
++from ham.models import lm as ham_lm
++
++
++class HAM(CL_Base_Model):
++    def __init__(self, model, tokenizer, optimizer, train_task_list, eval_task_list, test_task_list, args):
++        super().__init__(model, tokenizer, optimizer, train_task_list, eval_task_list, test_task_list, args)
++        self.device = torch.device("cuda") if args.local_rank == -1 else torch.device("cuda", args.local_rank)
++        self.layers = model.ham_layers
++        self.controller = model.ham_controller
++        self.layer_config = model.ham_layer_config
++        self.log = lambda msg: print_rank_0(msg, args.global_rank)
++        self.core = HAMCore(
++            num_tasks=len(train_task_list),
++            max_groups=args.ham_groups,
++            top_k_ratio=args.ham_top_k,
++            similarity_threshold=args.ham_tau,
++            grouping=args.ham_grouping,
++            merge_density=args.ham_density,
++            log=self.log,
++        )
++        self.merges = [m for m in args.ham_merges.split(",") if m]
++        self.history = []
++
++    def train_one_task(self, task, i_task, epochs):
++        layers, ctrl = self.layers, self.controller
++        for layer in layers.values():
++            layer.reset_task()
++        ctrl.reset_task()
++        ctrl.set_groups(self.core.group_alphas())
++        ham_lm.set_mode(layers, use_task=True)
++        params = ham_lm.trainable_parameters(layers, ctrl, train_group_alphas=True)
++        for p in params:
++            p.requires_grad = True
++        optimizer = torch.optim.Adam(params, lr=self.args.learning_rate, betas=(0.9, 0.95),
++                                     weight_decay=self.args.weight_decay)
++        accumulate = max(1, int(self.args.gradient_accumulation_steps))
++
++        train_dataloader = self.train_task_list[task]
++        progress_bar = tqdm(total=epochs * len(train_dataloader), leave=True, disable=(self.args.global_rank != 0))
++        self.model.train()
++        micro = 0
++        for epoch in range(epochs):
++            print_rank_0(f"Beginning of Epoch {epoch+1}/{epochs}, Total Micro Batches {len(train_dataloader)}",
++                         self.args.global_rank)
++            for step, batch in enumerate(train_dataloader):
++                del batch["sources"]
++                batch = to_device(batch, self.device)
++                loss = self.model(**batch, use_cache=False).loss
++                (loss / accumulate).backward()
++                micro += 1
++                if micro % accumulate == 0:
++                    torch.nn.utils.clip_grad_norm_(params, 1.0)
++                    optimizer.step()
++                    optimizer.zero_grad(set_to_none=True)
++                progress_bar.update(1)
++                progress_bar.set_description(
++                    f"Epoch {epoch+1}, Step {step}, Loss: {loss.item():.4f}, alpha_t {ctrl.alpha_task.item():.3f}",
++                    refresh=False)
++        if micro % accumulate != 0:   # leftover micro-batches of the last accumulation window
++            torch.nn.utils.clip_grad_norm_(params, 1.0)
++            optimizer.step()
++            optimizer.zero_grad(set_to_none=True)
++        for p in params:
++            p.requires_grad = False
++
++        n = len(self.core.groups)
++        self.core.set_group_alphas(ctrl.alpha_groups.detach()[:n].tolist())
++        alpha_t = float(ctrl.alpha_task.item())
++        self.core.add_task(i_task, ham_lm.current_task_tensors(layers), alpha_t)
++        group_tensors = [self.core.group_tensors(i) for i in range(len(self.core.groups))]
++        ham_lm.install_groups(layers, ctrl, group_tensors, self.core.group_alphas())
++        ham_lm.set_mode(layers, use_task=False)
++        self.history.append({"task": i_task, "name": task, "alpha_t": alpha_t,
++                             "groups": [dict(g) for g in self.core.groups]})
++
++    def save_model(self, round):
++        if self.args.global_rank != 0 or self.args.output_dir is None:
++            return
++        path = os.path.join(self.args.output_dir, str(round))
++        group_tensors = [self.core.group_tensors(i) for i in range(len(self.core.groups))]
++        ham_lm.save_eval_model(path, self.layer_config, group_tensors, self.core.group_alphas(), kind="groups",
++                               extra={"groups": self.core.groups})
++        self.tokenizer.save_pretrained(path)
++        self.log(f"HAM: saved round {round} (groups {[g['tasks'] for g in self.core.groups]}) to {path}")
++
++    def train_continual(self):
++        for i_task, task in enumerate(self.train_task_list):
++            self.train_one_task(task, i_task, int(self.args.num_train_epochs[i_task]))
++            self.save_model(i_task)
++        self.save_final_merges()
++
++    def save_final_merges(self):
++        if self.args.global_rank != 0 or self.args.output_dir is None:
++            return
++        last = len(self.train_task_list) - 1
++        torch.save(self.core.state_dict(), os.path.join(self.args.output_dir, "ham_core.pt"))
++        for merge_type in self.merges:
++            torch.manual_seed(self.args.seed)   # DARE's random masks
++            self.log(f"HAM: final merge ({merge_type})")
++            merged = self.core.merge(merge_type, layer_order=list(self.layers))
++            path = os.path.join(self.args.output_dir, f"final_{merge_type}", str(last))
++            ham_lm.save_eval_model(path, self.layer_config, [merged], [1.0], kind=f"merged:{merge_type}")
++            self.tokenizer.save_pretrained(path)
++        with open(os.path.join(self.args.output_dir, "ham_history.json"), "w") as f:
++            json.dump(self.history, f, indent=2)

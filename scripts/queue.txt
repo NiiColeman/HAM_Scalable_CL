@@ -1,0 +1,148 @@
+# Experiment batch for scripts/run_queue.sh, in priority order, one job per line.
+# The file is read again before every job, so it can be edited while the queue runs.
+#   vision   <config> <seed>     seeds 0-2 of every vision setting
+#   olora    <method> <order>    setup A: O-LoRA's code, T5-large (docs/llm.md)
+#   treelora <method> <order>    setup B: TreeLoRA's code, Qwen2.5-1.5B-Instruct (docs/llm.md)
+
+# 0. RanPAC head fix (2026-12-01): the ridge is now chosen on all tasks' held-out statistics.
+#    Every vision run below is redone with it (old results: results/archive/seeds_ridge_per_task;
+#    training is unchanged, only the RanPAC scores move), and each setting also runs the control,
+#    the frozen backbone with the RanPAC head and no adapters. First, a seed where the old head
+#    fell to chance.
+vision configs/ham_cub200_50.yaml 1
+frozen configs/ham_cifar100_10.yaml 0
+frozen configs/ham_cifar100_10.yaml 1
+frozen configs/ham_cifar100_10.yaml 2
+frozen configs/ham_cifar100_20.yaml 0
+frozen configs/ham_cifar100_20.yaml 1
+frozen configs/ham_cifar100_20.yaml 2
+frozen configs/ham_cifar100_50.yaml 0
+frozen configs/ham_cifar100_50.yaml 1
+frozen configs/ham_cifar100_50.yaml 2
+frozen configs/ham_cub200_10.yaml 0
+frozen configs/ham_cub200_10.yaml 1
+frozen configs/ham_cub200_10.yaml 2
+frozen configs/ham_cub200_20.yaml 0
+frozen configs/ham_cub200_20.yaml 1
+frozen configs/ham_cub200_20.yaml 2
+frozen configs/ham_cub200_50.yaml 0
+frozen configs/ham_cub200_50.yaml 1
+frozen configs/ham_cub200_50.yaml 2
+frozen configs/ham_cub200_100.yaml 0
+frozen configs/ham_cub200_100.yaml 1
+frozen configs/ham_cub200_100.yaml 2
+frozen configs/ham_tinyimagenet_50.yaml 0
+frozen configs/ham_tinyimagenet_50.yaml 1
+frozen configs/ham_tinyimagenet_50.yaml 2
+frozen configs/ham_imagenet_r_10.yaml 0
+frozen configs/ham_imagenet_r_10.yaml 1
+frozen configs/ham_imagenet_r_10.yaml 2
+frozen configs/ham_imagenet_r_20.yaml 0
+frozen configs/ham_imagenet_r_20.yaml 1
+frozen configs/ham_imagenet_r_20.yaml 2
+frozen configs/ham_imagenet_r_100.yaml 0
+frozen configs/ham_imagenet_r_100.yaml 1
+frozen configs/ham_imagenet_r_100.yaml 2
+frozen configs/ham_imagenet_a_10.yaml 0
+frozen configs/ham_imagenet_a_10.yaml 1
+frozen configs/ham_imagenet_a_10.yaml 2
+frozen configs/ham_imagenet_a_20.yaml 0
+frozen configs/ham_imagenet_a_20.yaml 1
+frozen configs/ham_imagenet_a_20.yaml 2
+frozen configs/ham_imagenet_a_100.yaml 0
+frozen configs/ham_imagenet_a_100.yaml 1
+frozen configs/ham_imagenet_a_100.yaml 2
+
+# 1. Language models, standard order 1: the first full-size runs of both setups
+olora    HAM       1
+olora    O_LoRA    1
+treelora HAM       1
+treelora lora      1
+treelora Tree_LoRA 1
+
+# 2. Vision, 10 tasks
+vision configs/ham_cifar100_10.yaml 0
+vision configs/ham_cifar100_10.yaml 1
+vision configs/ham_cifar100_10.yaml 2
+vision configs/ham_imagenet_a_10.yaml 0
+vision configs/ham_imagenet_a_10.yaml 1
+vision configs/ham_imagenet_a_10.yaml 2
+vision configs/ham_imagenet_r_10.yaml 0
+vision configs/ham_imagenet_r_10.yaml 1
+vision configs/ham_imagenet_r_10.yaml 2
+vision configs/ham_cub200_10.yaml 0
+vision configs/ham_cub200_10.yaml 1
+vision configs/ham_cub200_10.yaml 2
+
+# 3. Language models, standard orders 2 and 3
+olora    HAM       2
+olora    O_LoRA    2
+olora    HAM       3
+olora    O_LoRA    3
+treelora HAM       2
+treelora lora      2
+treelora Tree_LoRA 2
+treelora HAM       3
+treelora lora      3
+treelora Tree_LoRA 3
+
+# 4. Vision, 50 tasks (paper Table 1)
+vision configs/ham_cifar100_50.yaml 0
+vision configs/ham_cifar100_50.yaml 1
+vision configs/ham_cifar100_50.yaml 2
+vision configs/ham_cub200_50.yaml 0
+vision configs/ham_cub200_50.yaml 1
+vision configs/ham_cub200_50.yaml 2
+vision configs/ham_tinyimagenet_50.yaml 0
+vision configs/ham_tinyimagenet_50.yaml 1
+vision configs/ham_tinyimagenet_50.yaml 2
+
+# 5. Language models, long orders 4-6 (15 tasks)
+olora    HAM       4
+olora    O_LoRA    4
+olora    HAM       5
+olora    O_LoRA    5
+olora    HAM       6
+olora    O_LoRA    6
+treelora HAM       4
+treelora lora      4
+treelora Tree_LoRA 4
+treelora HAM       5
+treelora lora      5
+treelora Tree_LoRA 5
+treelora HAM       6
+treelora lora      6
+treelora Tree_LoRA 6
+
+# 6. IncLoRA, O-LoRA's sequential-LoRA baseline (setup A)
+olora    IncLoRA   1
+olora    IncLoRA   2
+olora    IncLoRA   3
+olora    IncLoRA   4
+olora    IncLoRA   5
+olora    IncLoRA   6
+
+# 7. Vision, 20 tasks
+vision configs/ham_cifar100_20.yaml 0
+vision configs/ham_cifar100_20.yaml 1
+vision configs/ham_cifar100_20.yaml 2
+vision configs/ham_cub200_20.yaml 0
+vision configs/ham_cub200_20.yaml 1
+vision configs/ham_cub200_20.yaml 2
+vision configs/ham_imagenet_r_20.yaml 0
+vision configs/ham_imagenet_r_20.yaml 1
+vision configs/ham_imagenet_r_20.yaml 2
+vision configs/ham_imagenet_a_20.yaml 0
+vision configs/ham_imagenet_a_20.yaml 1
+vision configs/ham_imagenet_a_20.yaml 2
+
+# 8. Vision, 100 tasks
+vision configs/ham_cub200_100.yaml 0
+vision configs/ham_cub200_100.yaml 1
+vision configs/ham_cub200_100.yaml 2
+vision configs/ham_imagenet_r_100.yaml 0
+vision configs/ham_imagenet_r_100.yaml 1
+vision configs/ham_imagenet_r_100.yaml 2
+vision configs/ham_imagenet_a_100.yaml 0
+vision configs/ham_imagenet_a_100.yaml 1
+vision configs/ham_imagenet_a_100.yaml 2

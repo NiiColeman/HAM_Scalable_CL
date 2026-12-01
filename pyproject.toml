@@ -1,0 +1,14 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ham"
+version = "0.1.0"
+description = "HAM: Hierarchical Adapters Merging for Scalable Continual Learning (reconstruction)"
+requires-python = ">=3.9"
+# ham and ham.core need only these; the vision methods need requirements.txt.
+dependencies = ["torch", "numpy"]
+
+[tool.setuptools.packages.find]
+where = ["src"]

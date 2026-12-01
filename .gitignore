@@ -1,0 +1,17 @@
+__pycache__/
+*.pyc
+.DS_Store
+/scratch/eric/projects/research/HAM/llm/.venv-olora
+/scratch/eric/projects/research/HAM/llm/.venv-treelora
+/scratch/eric/projects/research/HAM/paper
+
+# Environments, data, outputs
+.venv*/
+data/
+results/
+*.egg-info/
+.ruff_cache/
+
+# Third-party code: clones patched on their own `ham` branch (see third_party/patches/)
+third_party/O-LoRA/
+third_party/TreeLoRA/

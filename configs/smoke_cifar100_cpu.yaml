@@ -1,0 +1,36 @@
+# Tiny end-to-end check on CPU: 8 CIFAR-100 classes, 4 tasks, ViT-Tiny, 1 epoch.
+seed: 0
+device: "cpu"
+
+dataset:
+  name: "cifar100"
+  data_path: "/scratch/eric/data/cifar100"
+  num_tasks: 4
+  max_classes: 8
+  max_train_per_class: 16
+  max_test_per_class: 8
+
+backbone: "vit_tiny_patch16_224"
+
+training:
+  epochs: 1
+  batch_size: 16
+  lr: 0.001
+  weight_decay: 0.0
+
+active_method:
+  name: "ham"
+  rank: 4
+  num_groups: 2
+  top_k_ratio: 0.6
+  similarity_threshold: 0.03
+  similarity_layers: "last"
+  grouping: "balanced"            # capacity-limited groups with displacement (original code);
+                                  # "main_text" = Sec. 3.2.2 as written
+  max_group_size: null            # default ceil(num_tasks / num_groups), keeps group ranks equal
+  final_merge_type: "linear"      # linear, ties, dare_ties (the three in Table 6), dare_linear,
+                                  # magnitude_prune, svd, ties_svd, dare_ties_svd, dare_linear_svd,
+                                  # magnitude_prune_svd, magmax, exact
+  merge_weighting: "normalized_alpha"   # learned group factors normalised to sum to 1 (original code)
+  extra_final_merges: ["ties", "dare_ties", "dare_linear", "magnitude_prune", "svd", "ties_svd", "dare_ties_svd", "dare_linear_svd", "magnitude_prune_svd", "magmax", "exact"]   # evaluated after the same training run
+  final_merge_density: 0.5        # TIES / DARE (confirmed by Eric); a number or {merge: density}

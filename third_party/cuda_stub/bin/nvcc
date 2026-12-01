@@ -1,0 +1,8 @@
+#!/bin/sh
+# Version-only stand-in for nvcc. This machine has CUDA 12.8+ drivers but no CUDA toolkit;
+# DeepSpeed (installed with DS_BUILD_OPS=0) only reads the version from `nvcc -V` when it starts.
+# It compiles nothing, so any attempt to JIT-build a DeepSpeed kernel fails loudly.
+case "$*" in
+  *-V*|*--version*) echo "Cuda compilation tools, release 12.8, V12.8.93" ;;
+  *) echo "nvcc stub: no CUDA toolkit installed, cannot compile ($*)" >&2; exit 1 ;;
+esac
