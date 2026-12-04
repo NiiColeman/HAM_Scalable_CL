@@ -1,0 +1,41 @@
+# HAM on CUB-200 with 10 tasks, equal final-merge weights (ham_cub200_10.yaml otherwise). Task counts for this dataset: paper Table 1 (50) and Fig. 3a (10, 20, 50, 100).
+# Multi-seed protocol (one per dataset and task count, seeds 0-2; the seed sets the class order).
+# TIES is the main merge, so the RanPAC head's statistics come from TIES-merged models;
+# linear and DARE-TIES are also evaluated after the same training run, with both heads.
+# HAM settings: ViT-B/16, LoRA rank 16, keep the top 60% of weights per adapter,
+# G_max = 2 groups, lr 1e-3, batch 64. See ../RECOVERY.md for values the paper does not state.
+seed: 0
+
+dataset:
+  name: "cub200"
+  data_path: "/scratch/eric/data/cub200/CUB_200_2011"
+  num_tasks: 10
+
+backbone: "vit_base_patch16_224"
+
+training:
+  epochs: 15              # confirmed by Eric (HAM and all baselines)
+  batch_size: 64
+  lr: 0.001
+  weight_decay: 0.0       # the paper says AdamW; with zero weight decay Adam is identical
+
+active_method:
+  name: "ham"
+  rank: 16
+  num_groups: 2           # G_max
+  top_k_ratio: 0.6        # k: fraction of weights kept by magnitude pruning
+  similarity_threshold: 0.03   # tau_sim (confirmed by Eric)
+  orthogonality_grouping: false   # true reproduces the Table 3 ablation
+  similarity_layers: "last"       # Eq. 3 uses the last LoRA layer
+  grouping: "balanced"            # capacity-limited groups with displacement (original code);
+                                  # "main_text" = Sec. 3.2.2 as written
+  max_group_size: null            # default ceil(num_tasks / num_groups), keeps group ranks equal
+  final_merge_type: "ties"        # linear, ties, dare_ties (the three in Table 6), dare_linear,
+                                  # magnitude_prune, svd, ties_svd, dare_ties_svd, dare_linear_svd,
+                                  # magnitude_prune_svd, magmax, exact
+  merge_weighting: "equal"              # every group weighted 1/G in the final merge
+  extra_final_merges: ["linear", "dare_ties"]   # evaluated after the same training run
+  final_merge_density: 0.5        # TIES / DARE (confirmed by Eric); a number or {merge: density}
+  ranpac_head: true               # true: also score the merged model with a RanPAC head
+  ranpac_proj_dim: 10000
+  ranpac_features: "merged"       # statistics from the merged-so-far model, or "pre_merge"

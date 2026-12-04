@@ -216,11 +216,12 @@ def factors(ham):
 def test_merge_weights_are_normalized_alphas():
     assert core.scales_and_weights([1.0, 3.0], "normalized_alpha") == ([1.0, 1.0], [0.25, 0.75])
     assert core.scales_and_weights([1.0, 3.0], "paper_text") == ([1.0, 3.0], [0.5, 0.5])
+    assert core.scales_and_weights([1.0, 3.0], "equal") == ([1.0, 1.0], [0.5, 0.5])
     assert make_ham(merge_weighting="paper_text").settings.merge_weighting == "paper_text"
 
 
 def test_exact_final_merge():
-    for weighting in ("normalized_alpha", "paper_text"):
+    for weighting in ("normalized_alpha", "paper_text", "equal"):
         ham = make_ham(num_tasks=4, final_merge_type="exact", merge_weighting=weighting)
         alphas = [1.0, 0.7, 1.2, 0.9]
         adapters = [random_adapter(ham, s) for s in (40, 41, 42, 43)]
@@ -231,6 +232,8 @@ def test_exact_final_merge():
         if weighting == "paper_text":
             m = len(ham.groups)
             assert all(abs(fi - g["alpha_param"].item() / m) < 1e-7 for fi, g in zip(f, ham.groups)), "Eq. 7"
+        elif weighting == "equal":
+            assert all(abs(fi - 1 / len(ham.groups)) < 1e-7 for fi in f)
         else:
             total = sum(g["alpha_param"].item() for g in ham.groups)
             assert all(abs(fi - g["alpha_param"].item() / total) < 1e-7 for fi, g in zip(f, ham.groups))

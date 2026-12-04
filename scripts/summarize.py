@@ -1,6 +1,6 @@
 """Print every finished run under results/ as Markdown tables (Python standard library only).
 
-  python scripts/summarize.py            # vision seeds, setup A (T5), setup B (Qwen)
+  python scripts/summarize.py            # paper table (50 tasks), vision seeds, setup A (T5), setup B (Qwen)
 
 Vision: mean +- standard deviation over the finished seeds of results/seeds/<config>/seed<N>/, and
 of the control in results/frozen_ranpac/<config>/seed<N>/.
@@ -29,6 +29,15 @@ ORDERS = {
     6: "yelp amazon MNLI CB COPA QQP RTE IMDB SST-2 dbpedia agnews yahoo MultiRC BoolQA WiC",
 }
 MERGES = ["ties", "linear", "dare_ties"]
+
+# The paper's benchmarks, 50 tasks each (ImageNet-A replaces Tiny-ImageNet), and HAM's published
+# numbers on them (arXiv v3 Table 1: average accuracy and forgetting).
+BENCHMARKS = {"CIFAR-100": "ham_cifar100_50", "CUB-200": "ham_cub200_50",
+              "ImageNet-R": "ham_imagenet_r_50", "ImageNet-A": "ham_imagenet_a_50"}
+PAPER_TABLE1 = {"ham_cifar100_50": ("71.78 ± 2.24", "10.98 ± 0.77"), "ham_cub200_50": ("55.17 ± 1.04", "12.94 ± 1.65")}
+ROWS = [("HAM, TIES", "ties"), ("HAM, linear", "linear"), ("HAM, DARE-TIES", "dare_ties"),
+        ("HAM, TIES + RanPAC head", "ties + RanPAC head"), ("HAM, linear + RanPAC head", "linear + RanPAC head"),
+        ("HAM, DARE-TIES + RanPAC head", "dare_ties + RanPAC head")]
 
 
 def done(folder: Path) -> bool:
@@ -63,8 +72,8 @@ def vision():
         merges = {}
         forgetting = []
         for seed in seeds:
-            for name, result in json.loads((seed / "merge_comparison.json").read_text()).items():
-                merges.setdefault(name, []).append(result["average_accuracy"])
+            for merge, result in json.loads((seed / "merge_comparison.json").read_text()).items():
+                merges.setdefault(merge, []).append(result["average_accuracy"])
             forgetting.append(json.loads((seed / "forgetting.json").read_text())["average"])
         cells = [mean_std(merges.get(m + head, [])) for m in ["ties", "linear", "dare_ties"]
                  for head in ["", " + RanPAC head"]]
@@ -76,6 +85,35 @@ def vision():
     print("| Setting | Seeds | TIES | + RanPAC | Linear | + RanPAC | DARE-TIES | + RanPAC | Forgetting | Control | Paper |")
     print("|---|---|---|---|---|---|---|---|---|---|---|")
     print("\n".join(rows) + "\n")
+
+
+def paper_table():
+    """The paper's main table: every benchmark at 50 tasks, average accuracy (AA) and forgetting (FM).
+
+    FM of a final merge: for every task but the last, the accuracy right after it was learned minus
+    the merged model's accuracy on it, averaged. It needs the linear head, which is the head used
+    during training, so it is left out for the RanPAC head and the control.
+    """
+    table = {label: [] for label, _ in ROWS}
+    table["Frozen backbone + RanPAC head (control)"] = []
+    table["HAM (paper)"] = []
+    for name in BENCHMARKS.values():
+        seeds = [s for s in sorted((ROOT / "seeds" / name).glob("seed*")) if done(s)]
+        runs = [(json.loads((s / "merge_comparison.json").read_text()),
+                 json.loads((s / "accuracy_matrix.json").read_text())) for s in seeds]
+        for label, merge in ROWS:
+            accs = [merges[merge]["average_accuracy"] for merges, _ in runs]
+            fm = [statistics.mean(matrix[t][t] - merges[merge]["per_task_accuracy"][t] for t in range(len(matrix) - 1))
+                  for merges, matrix in runs] if "RanPAC" not in merge else []
+            table[label] += [mean_std(accs), mean_std(fm)]
+        table["Frozen backbone + RanPAC head (control)"] += [mean_std(frozen_control(name)), "-"]
+        table["HAM (paper)"] += list(PAPER_TABLE1.get(name, ("-", "-")))
+    print("## Paper benchmarks, 50 tasks (seeds 0-2): average accuracy (AA) and forgetting (FM), %\n")
+    print("| Method | " + " | ".join(f"{b} AA | {b} FM" for b in BENCHMARKS) + " |")
+    print("|---" * (2 * len(BENCHMARKS) + 1) + "|")
+    for label, cells in table.items():
+        print(f"| {label} | " + " | ".join(cells) + " |")
+    print()
 
 
 def matrix_summary(matrix):
@@ -140,6 +178,7 @@ def setup_b(model="Qwen2.5-1.5B-Instruct"):
 
 
 if __name__ == "__main__":
+    paper_table()
     vision()
     setup_a()
     setup_b()

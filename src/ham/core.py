@@ -44,7 +44,7 @@ SVD_MERGES = ("svd", "ties_svd", "dare_ties_svd", "dare_linear_svd", "magnitude_
 CUSTOM_MERGES = ("exact", "magmax")
 ALL_MERGES = SAME_RANK_MERGES + SVD_MERGES + CUSTOM_MERGES   # SVD merges need PEFT (vision code)
 TENSOR_MERGES = SAME_RANK_MERGES + CUSTOM_MERGES             # available here without PEFT
-WEIGHTINGS = ("normalized_alpha", "paper_text")
+WEIGHTINGS = ("normalized_alpha", "paper_text", "equal")
 
 # Transformer block index in a layer name: ViT "blocks.N.", Llama/Qwen "layers.N.", T5 "block.N.".
 _BLOCK_RE = re.compile(r"(?:^|\.)(?:blocks|block|layers|layer|h)\.(\d+)\.")
@@ -364,10 +364,13 @@ def scales_and_weights(alphas: Sequence[float], weighting: str = "normalized_alp
 
     normalized_alpha: no pre-scaling, weights alpha_i / sum_j alpha_j (original code).
     paper_text: groups pre-scaled by alpha_i, equal weights 1/M (Sec. 3.3 as written).
+    equal: no pre-scaling, equal weights 1/M (the learned factors are ignored).
     """
     m = len(alphas)
     if weighting == "paper_text":
         return list(alphas), [1.0 / m] * m
+    if weighting == "equal":
+        return [1.0] * m, [1.0 / m] * m
     if weighting != "normalized_alpha":
         raise ValueError(f"weighting must be one of {WEIGHTINGS}")
     total = sum(alphas)

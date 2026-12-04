@@ -4,6 +4,39 @@
 #   olora    <method> <order>    setup A: O-LoRA's code, T5-large (docs/llm.md)
 #   treelora <method> <order>    setup B: TreeLoRA's code, Qwen2.5-1.5B-Instruct (docs/llm.md)
 
+# 50 tasks on ImageNet-R and ImageNet-A, the task count of the paper's main table (ImageNet-A replaces
+# Tiny-ImageNet). HAM first, longest runs first, then the frozen + RanPAC control.
+vision configs/ham_imagenet_r_50.yaml 0
+vision configs/ham_imagenet_r_50.yaml 1
+vision configs/ham_imagenet_r_50.yaml 2
+vision configs/ham_imagenet_a_50.yaml 0
+vision configs/ham_imagenet_a_50.yaml 1
+vision configs/ham_imagenet_a_50.yaml 2
+frozen configs/ham_imagenet_r_50.yaml 0
+frozen configs/ham_imagenet_r_50.yaml 1
+frozen configs/ham_imagenet_r_50.yaml 2
+frozen configs/ham_imagenet_a_50.yaml 0
+frozen configs/ham_imagenet_a_50.yaml 1
+frozen configs/ham_imagenet_a_50.yaml 2
+
+# Equal final-merge weights on CUB-200: compare with ham_cub200_10/50
+vision configs/ham_cub200_10_equal_weights.yaml 0
+vision configs/ham_cub200_10_equal_weights.yaml 1
+vision configs/ham_cub200_10_equal_weights.yaml 2
+vision configs/ham_cub200_50_equal_weights.yaml 1
+
+# Less pruning on CUB-200, since TIES / DARE already prune in the final merge: less in one of the two places.
+# k = fraction kept when an adapter joins a group (0.6), density = fraction kept by TIES / DARE (0.5).
+# Compare with ham_cub200_10 seed 0 and ham_cub200_50 seed 1.
+vision configs/pruning/ham_cub200_10_k0.8.yaml 0
+vision configs/pruning/ham_cub200_10_k1.0.yaml 0
+vision configs/pruning/ham_cub200_10_density0.8.yaml 0
+vision configs/pruning/ham_cub200_10_density1.0.yaml 0
+vision configs/pruning/ham_cub200_50_k0.8.yaml 1
+vision configs/pruning/ham_cub200_50_k1.0.yaml 1
+vision configs/pruning/ham_cub200_50_density0.8.yaml 1
+vision configs/pruning/ham_cub200_50_density1.0.yaml 1
+
 # 0. RanPAC head fix (2026-12-01): the ridge is now chosen on all tasks' held-out statistics.
 #    Every vision run below is redone with it (old results: results/archive/seeds_ridge_per_task;
 #    training is unchanged, only the RanPAC scores move), and each setting also runs the control,
